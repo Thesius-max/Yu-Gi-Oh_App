@@ -310,7 +310,10 @@ class PlayTestViewTests(_PlayTestBase):
         self._place(v.game.me.hand[0], "m0")
         v._finish_recording()                  # speichert
         self.assertEqual(self._combo_count(), before + 1)
-        v.undo()
+        # Strg+Z wirkt nur im Spielfeld (Fokus darin), nicht fensterweit.
+        self.assertEqual(v.undo_shortcut.context(),
+                         Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        v.undo_shortcut.activated.emit()
         self.assertFalse(v._recording)
         v._finish_recording()                  # kein zweites Speichern
         self.assertEqual(self._combo_count(), before + 1)
@@ -401,6 +404,135 @@ class PlayTestViewTests(_PlayTestBase):
                 uids = [i.uid for i in self._insts()]
                 self.assertEqual(len(uids), len(set(uids)), msg)
                 self.assertFalse(ed_ids & set(v.game.me.deck), msg)
+
+
+class PracticeViewTests(_PlayTestBase):
+    """Uebungs-Menue: Kombo-Begleiter und Side-Plan (gegen das echte Deck)."""
+
+    def setUp(self):
+        super().setUp()
+        db = self.db
+        self.deck = self.v._deck_id
+        mains = sorted(set(ydb.deck_play_lists(db, self.deck)["main"]))
+        self.a, self.b = mains[0], mains[1]
+        with ydb._conn(db) as conn:
+            self.en_a, self.en_b = (conn.execute(
+                "SELECT name FROM cards WHERE id = ?", (cid,)).fetchone()[0]
+                for cid in (self.a, self.b))
+        self.combo = ydb.create_combo(db, "Übungslinie", deck_id=self.deck)
+        for cid in (self.a, self.b):
+            ydb.add_combo_card(db, self.combo, cid, 1)
+        ydb.set_combo_card_role(db, self.combo, self.a, "starter")
+        ydb.set_combo_steps(db, self.combo, [
+            f"NS {self.en_a} -> Eff1: Add {self.en_b}", "SS etwas Unbekanntes"])
+        self.addCleanup(ydb.delete_combo, db, self.combo)
+
+    def _hand_ids(self):
+        return [c.card_id for c in self.v.game.me.hand]
+
+    def test_start_combo_deals_pieces_and_marks_step_cards(self):
+        v = self.v
+        before = self._counts()
+        self.assertTrue(v.start_combo(self.combo, [self.a, self.b], fill=True))
+        self.assertTrue(v.combo_panel.isVisibleTo(v))
+        self.assertEqual(self._counts(), before)            # nichts verloren
+        hand = self._hand_ids()
+        self.assertEqual(len(hand), 5)
+        self.assertEqual(hand[:2], [self.a, self.b])
+        self.assertEqual(v._mark_ids, {self.a, self.b})
+        marked = [v._hand_row.itemAt(i).widget() for i in range(v._hand_row.count())]
+        self.assertEqual([w.property("comboMark") for w in marked[:2]], [True, True])
+        self.assertIn("Hand", v.combo_where.text())
+        self.assertEqual(v.combo_pos.text(), "Schritt 1/2")
+        self.assertFalse(v.combo_prev_btn.isEnabled())
+        self.assertEqual(v.combo_next_shortcut.context(),
+                         Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        v.combo_next_shortcut.activated.emit()
+        self.assertEqual(v.combo_pos.text(), "Schritt 2/2")
+        self.assertEqual(v._mark_ids, set())
+        self.assertIn("Kurznamen", v.combo_where.text())
+        v.combo_step(5)                                        # bleibt am Ende
+        self.assertEqual(v.combo_steps.current(), 1)
+        # Neue Starthand behaelt die Kombo und ihre Startkarten.
+        v.reset()
+        self.assertEqual(self._hand_ids()[:2], [self.a, self.b])
+        self.assertEqual(v.combo_pos.text(), "Schritt 1/2")
+        v.end_combo()
+        self.assertFalse(v.combo_panel.isVisibleTo(v))
+        self.assertEqual(v._mark_ids, set())
+
+    def test_without_fill_hand_is_exactly_the_pieces(self):
+        self.v.start_combo(self.combo, [self.a], fill=False)
+        self.assertEqual(self._hand_ids(), [self.a])
+
+    def test_choose_start_preselects_starters(self):
+        seen = {}
+
+        def accept(dlg):
+            seen["rows"] = {cid: spin.value() for cid, spin in dlg.spins.items()}
+            return QDialog.DialogCode.Accepted
+        with mock.patch.object(self.pt._ComboStartDialog, "exec", accept):
+            self.assertTrue(self.v.choose_combo_start(self.combo))
+        self.assertEqual(seen["rows"], {self.a: 1, self.b: 0})
+        self.assertEqual(self._hand_ids()[0], self.a)
+        # Ohne Rollen: die Start:-Notiz bestimmt die Vorbelegung.
+        ydb.set_combo_card_role(self.db, self.combo, self.a, None)
+        ydb.update_combo(self.db, self.combo, "Übungslinie", None,
+                         f"Start: {self.en_b}\nEnd: —")
+        with mock.patch.object(self.pt._ComboStartDialog, "exec", accept):
+            self.v.choose_combo_start(self.combo)
+        self.assertEqual(seen["rows"], {self.a: 0, self.b: 1})
+
+    def test_pick_dialog_lists_home_deck_first(self):
+        other = ydb.create_combo(self.db, "AAA ohne Heimat")
+        self.addCleanup(ydb.delete_combo, self.db, other)
+        entries = self.v._combo_entries()
+        self.assertEqual(entries[0], (self.combo, "Übungslinie  (Heimat-Deck)"))
+        self.assertIn((other, "AAA ohne Heimat"), entries)
+
+    def test_deck_change_ends_practice(self):
+        v = self.v
+        v.start_combo(self.combo, [self.a])
+        other = next(i for i in range(v.deck_cb.count())
+                     if v.deck_cb.itemData(i) != self.deck)
+        v.deck_cb.setCurrentIndex(other)
+        self.assertIsNone(v._combo)
+        self.assertFalse(v.combo_panel.isVisibleTo(v))
+
+    def test_side_plan_changes_deck_and_resets_on_deck_change(self):
+        v, db = self.v, self.db
+        # Side-Karte fuer den Test anlegen (das Dev-Deck hat kein Side Deck).
+        conn = ydb._connect(db)
+        side = conn.execute(
+            "SELECT id FROM cards WHERE frame_type = 'effect' AND id NOT IN "
+            "(SELECT card_id FROM deck_cards WHERE deck_id = ?) LIMIT 1",
+            (self.deck,)).fetchone()[0]
+        conn.close()
+        ydb.add_card_to_deck(db, self.deck, side, zone="side")
+        self.addCleanup(ydb.remove_deck_card, db, self.deck, side, "side")
+        plan = ydb.create_side_plan(db, self.deck, "Gegen X")
+        self.addCleanup(ydb.delete_side_plan, db, plan)
+        ydb.set_side_plan_cards(db, plan, {side: 1}, {self.a: 1})
+        v._fill_side_menu()
+        labels = [a.text() for a in v.side_menu.actions()]
+        self.assertEqual(labels, ["ohne", "Gegen X  (+1 / −1)"])
+        v.side_menu.actions()[1].trigger()
+        self.assertEqual(v._side_plan_id, plan)
+        counts = self._counts()
+        self.assertEqual(counts[side], 1)
+        base = collections.Counter(ydb.deck_play_lists(db, self.deck)["main"])
+        self.assertEqual(counts[self.a], base[self.a] - 1)
+        self.assertIn("Side-Plan Gegen X: +1 / −1", v.log_list.item(0).text())
+        v._fill_side_menu()
+        self.assertTrue(v.side_menu.actions()[1].isChecked())
+        v.side_menu.actions()[0].trigger()                     # ohne
+        self.assertIsNone(v._side_plan_id)
+        self.assertEqual(self._counts()[side], 0)
+        v.set_side_plan(plan)
+        other = next(i for i in range(v.deck_cb.count())
+                     if v.deck_cb.itemData(i) != self.deck)
+        v.deck_cb.setCurrentIndex(other)
+        self.assertIsNone(v._side_plan_id)
 
 
 class RulesViewTests(_PlayTestBase):

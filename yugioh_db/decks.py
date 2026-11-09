@@ -66,6 +66,68 @@ def delete_deck(db_path: str, deck_id: int) -> None:
         conn.commit()
 
 
+def rename_deck(db_path: str, deck_id: int, name: str) -> None:
+    with _conn(db_path) as conn:
+        conn.execute("UPDATE decks SET name = ? WHERE deck_id = ?", (name, deck_id))
+        conn.commit()
+
+
+def duplicate_deck(db_path: str, deck_id: int, name: str) -> int:
+    """Tiefe Kopie eines Decks: Karten aller Zonen, Notizen, Art/Quelle und
+    Side-Plaene. Kombos behalten ihr Heimat-Deck (die Kopie ist ein neues
+    Deck, keine zweite Heimat). Rueckgabe: deck_id der Kopie."""
+    with _conn(db_path) as conn:
+        src = conn.execute(
+            "SELECT kind, source, format_date, notes FROM decks WHERE deck_id = ?",
+            (deck_id,),
+        ).fetchone()
+        if src is None:
+            raise ValueError(f"Deck {deck_id} nicht gefunden.")
+        new_id = conn.execute(
+            "INSERT INTO decks (name, kind, source, format_date, notes) "
+            "VALUES (?,?,?,?,?)",
+            (name, src["kind"], src["source"], src["format_date"], src["notes"]),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO deck_cards (deck_id, card_id, zone, quantity) "
+            "SELECT ?, card_id, zone, quantity FROM deck_cards WHERE deck_id = ?",
+            (new_id, deck_id),
+        )
+        for plan in conn.execute(
+            "SELECT plan_id, name, notes FROM side_plans WHERE deck_id = ? "
+            "ORDER BY plan_id", (deck_id,)
+        ).fetchall():
+            plan_id = conn.execute(
+                "INSERT INTO side_plans (deck_id, name, notes) VALUES (?,?,?)",
+                (new_id, plan["name"], plan["notes"]),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO side_plan_cards (plan_id, card_id, direction, quantity) "
+                "SELECT ?, card_id, direction, quantity FROM side_plan_cards "
+                "WHERE plan_id = ?",
+                (plan_id, plan["plan_id"]),
+            )
+        conn.commit()
+        return new_id
+
+
+def deck_notes(db_path: str, deck_id: int) -> str:
+    with _conn(db_path) as conn:
+        row = conn.execute(
+            "SELECT notes FROM decks WHERE deck_id = ?", (deck_id,)
+        ).fetchone()
+        return (row["notes"] or "") if row else ""
+
+
+def set_deck_notes(db_path: str, deck_id: int, notes: str) -> None:
+    with _conn(db_path) as conn:
+        conn.execute(
+            "UPDATE decks SET notes = ? WHERE deck_id = ?",
+            (notes.strip() or None, deck_id),
+        )
+        conn.commit()
+
+
 def deck_cards(db_path: str, deck_id: int, zone: str) -> list[sqlite3.Row]:
     with _conn(db_path) as conn:
         return conn.execute(
@@ -366,6 +428,185 @@ def validate_deck(db_path: str, deck_id: int) -> list[tuple[bool, str]]:
 
 
 # ---------------------------------------------------------------------------
+# Side-Plaene (je Matchup: Side-Karten rein, Main/Extra-Karten raus)
+# ---------------------------------------------------------------------------
+# Beratend wie die Bestandswarnung: side_plan_check meldet Unstimmigkeiten
+# (auch nachtraeglich, wenn das Deck sich aendert), blockiert aber nichts.
+
+def list_side_plans(db_path: str, deck_id: int) -> list[dict]:
+    """Side-Plaene eines Decks mit Summen: [{'plan_id', 'name', 'notes',
+    'n_in', 'n_out'}], nach Name."""
+    with _conn(db_path) as conn:
+        rows = conn.execute(
+            """SELECT p.plan_id, p.name, p.notes,
+                      COALESCE((SELECT SUM(quantity) FROM side_plan_cards
+                                WHERE plan_id = p.plan_id AND direction = 'in'), 0) AS n_in,
+                      COALESCE((SELECT SUM(quantity) FROM side_plan_cards
+                                WHERE plan_id = p.plan_id AND direction = 'out'), 0) AS n_out
+               FROM side_plans p WHERE p.deck_id = ?
+               ORDER BY p.name COLLATE NOCASE, p.plan_id""",
+            (deck_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def create_side_plan(db_path: str, deck_id: int, name: str,
+                     notes: Optional[str] = None) -> int:
+    with _conn(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO side_plans (deck_id, name, notes) VALUES (?,?,?)",
+            (deck_id, name, (notes or "").strip() or None),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def update_side_plan(db_path: str, plan_id: int, name: str,
+                     notes: Optional[str] = None) -> None:
+    with _conn(db_path) as conn:
+        conn.execute(
+            "UPDATE side_plans SET name = ?, notes = ? WHERE plan_id = ?",
+            (name, (notes or "").strip() or None, plan_id),
+        )
+        conn.commit()
+
+
+def delete_side_plan(db_path: str, plan_id: int) -> None:
+    with _conn(db_path) as conn:
+        conn.execute("DELETE FROM side_plans WHERE plan_id = ?", (plan_id,))
+        conn.commit()
+
+
+def get_side_plan(db_path: str, plan_id: int) -> Optional[sqlite3.Row]:
+    with _conn(db_path) as conn:
+        return conn.execute(
+            "SELECT plan_id, deck_id, name, notes FROM side_plans WHERE plan_id = ?",
+            (plan_id,),
+        ).fetchone()
+
+
+def side_plan_cards(db_path: str, plan_id: int) -> dict[str, dict[int, int]]:
+    """{'in': {card_id: n}, 'out': {card_id: n}}."""
+    out: dict[str, dict[int, int]] = {"in": {}, "out": {}}
+    with _conn(db_path) as conn:
+        for r in conn.execute(
+            "SELECT card_id, direction, quantity FROM side_plan_cards "
+            "WHERE plan_id = ?", (plan_id,)
+        ):
+            out[r["direction"]][r["card_id"]] = int(r["quantity"])
+    return out
+
+
+def set_side_plan_cards(db_path: str, plan_id: int,
+                        ins: dict[int, int], outs: dict[int, int]) -> None:
+    """Ersetzt die Karten eines Plans; Mengen <= 0 entfallen."""
+    with _conn(db_path) as conn:
+        conn.execute("DELETE FROM side_plan_cards WHERE plan_id = ?", (plan_id,))
+        for direction, cards in (("in", ins), ("out", outs)):
+            for cid, n in cards.items():
+                if n > 0:
+                    conn.execute(
+                        "INSERT INTO side_plan_cards (plan_id, card_id, direction, "
+                        "quantity) VALUES (?,?,?,?)",
+                        (plan_id, cid, direction, int(n)),
+                    )
+        conn.commit()
+
+
+def _side_zones(conn: sqlite3.Connection, deck_id: int,
+                ins: dict[int, int], outs: dict[int, int]):
+    """Wendet Side-Karten auf ein Deck an (nur gerechnet, nichts
+    geschrieben). Rueckgabe (zonen, hinweise): zonen = {'main'|'extra':
+    {card_id: kopien}} nach dem Siden; 'raus' nimmt hoechstens vorhandene
+    Kopien (erst Main, dann Extra), 'rein' hoechstens Side-Kopien (Zone nach
+    Kartentyp)."""
+    zones: dict[str, dict[int, int]] = {"main": {}, "extra": {}, "side": {}}
+    for r in conn.execute(
+        "SELECT card_id, zone, quantity FROM deck_cards WHERE deck_id = ?",
+        (deck_id,),
+    ):
+        zones[r["zone"]][r["card_id"]] = int(r["quantity"])
+    ids = sorted(set(ins) | set(outs))
+    cards = {}
+    if ids:
+        marks = ",".join("?" * len(ids))
+        cards = {
+            r["id"]: r for r in conn.execute(
+                f"SELECT id, COALESCE(name_de, name) AS name, type, frame_type "
+                f"FROM cards WHERE id IN ({marks})", ids)
+        }
+
+    def name(cid: int) -> str:
+        return cards[cid]["name"] if cid in cards else str(cid)
+
+    notes: list[str] = []
+    for cid in sorted(outs, key=name):
+        want = int(outs[cid])
+        if want <= 0:
+            continue
+        left = want
+        for zone in ("main", "extra"):
+            take = min(left, zones[zone].get(cid, 0))
+            if take:
+                zones[zone][cid] -= take
+                left -= take
+        if left:
+            notes.append(f"Raus: {name(cid)} — {left}× mehr als in Main/Extra")
+    for cid in sorted(ins, key=name):
+        want = int(ins[cid])
+        if want <= 0:
+            continue
+        take = min(want, zones["side"].get(cid, 0))
+        if take < want:
+            notes.append(f"Rein: {name(cid)} — {want - take}× mehr als im Side Deck")
+        if take and cid in cards:
+            zone = deck_zone_for(cards[cid]["frame_type"], cards[cid]["type"])
+            zones[zone][cid] = zones[zone].get(cid, 0) + take
+    n_in = sum(n for n in ins.values() if n > 0)
+    n_out = sum(n for n in outs.values() if n > 0)
+    if n_in != n_out:
+        notes.append(f"Rein {n_in} ≠ Raus {n_out}")
+    result = {z: {c: n for c, n in zones[z].items() if n > 0}
+              for z in ("main", "extra")}
+    main = sum(result["main"].values())
+    if not MAIN_MIN <= main <= MAIN_MAX:
+        notes.append(f"Main nach dem Siden: {main} ({MAIN_MIN}-{MAIN_MAX})")
+    extra = sum(result["extra"].values())
+    if extra > EXTRA_MAX:
+        notes.append(f"Extra nach dem Siden: {extra} (max. {EXTRA_MAX})")
+    return result, notes
+
+
+def _apply_side_plan(conn: sqlite3.Connection, plan_id: int):
+    """_side_zones fuer einen gespeicherten Plan."""
+    plan = conn.execute(
+        "SELECT deck_id FROM side_plans WHERE plan_id = ?", (plan_id,)
+    ).fetchone()
+    if plan is None:
+        raise ValueError(f"Side-Plan {plan_id} nicht gefunden.")
+    cards: dict[str, dict[int, int]] = {"in": {}, "out": {}}
+    for r in conn.execute(
+        "SELECT card_id, direction, quantity FROM side_plan_cards "
+        "WHERE plan_id = ?", (plan_id,)
+    ):
+        cards[r["direction"]][r["card_id"]] = int(r["quantity"])
+    return _side_zones(conn, plan["deck_id"], cards["in"], cards["out"])
+
+
+def side_plan_check(db_path: str, plan_id: int) -> list[str]:
+    """Hinweise zu einem Side-Plan (leer = stimmig). Beratend."""
+    with _conn(db_path) as conn:
+        return _apply_side_plan(conn, plan_id)[1]
+
+
+def side_plan_preview(db_path: str, deck_id: int,
+                      ins: dict[int, int], outs: dict[int, int]) -> list[str]:
+    """Hinweise fuer noch nicht gespeicherte Side-Karten (Dialog-Vorschau)."""
+    with _conn(db_path) as conn:
+        return _side_zones(conn, deck_id, ins, outs)[1]
+
+
+# ---------------------------------------------------------------------------
 # Deck-Import/-Export (.ydk)
 # ---------------------------------------------------------------------------
 # .ydk ist das YGOPro-Format: je Zeile ein Passcode, Abschnitte "#main",
@@ -505,29 +746,42 @@ def import_deck_ydk(
         return (deck_id, report)
 
 
-def deck_play_lists(db_path: str, deck_id: int) -> dict:
+def deck_play_lists(
+    db_path: str, deck_id: int, side_plan_id: Optional[int] = None
+) -> dict:
     """Karten fuer den Spielfeld-Test: Main- und Extra-Deck je als nach Kopien
     expandierte card_id-Liste (jede Kopie = ein ziehbares Exemplar) plus
     Anzeigenamen und Regel-Werten. Side bleibt aussen vor (es wird aus dem
-    Main gezogen, das Extra ist sein eigener Stapel). Rueckgabe:
+    Main gezogen, das Extra ist sein eigener Stapel) -- ausser ein Side-Plan
+    ist gewaehlt: dann gelten Main/Extra nach dem Siden (_apply_side_plan).
+    Rueckgabe:
       {'main': [card_id, ...], 'extra': [card_id, ...], 'names': {id: name},
        'info': {id: play_info}}  (play_info siehe cards.play_info_from_row)."""
     with _conn(db_path) as conn:
         rows = conn.execute(
             f"""SELECT dc.card_id, dc.zone, dc.quantity, {PLAY_INFO_COLUMNS}
                FROM deck_cards dc JOIN cards c ON c.id = dc.card_id
-               WHERE dc.deck_id = ? AND dc.zone IN ('main', 'extra')""",
+               WHERE dc.deck_id = ?
+               ORDER BY dc.zone, COALESCE(c.name_de, c.name)""",
             (deck_id,),
         ).fetchall()
-    main: list[int] = []
-    extra: list[int] = []
+        if side_plan_id is not None:
+            zones = _apply_side_plan(conn, side_plan_id)[0]
+        else:
+            zones = {"main": {}, "extra": {}}
+            for r in rows:
+                if r["zone"] in zones:
+                    zones[r["zone"]][r["card_id"]] = int(r["quantity"])
     names: dict[int, str] = {}
     info: dict[int, dict] = {}
     for r in rows:
         names[r["card_id"]] = r["name"]
         info[r["card_id"]] = play_info_from_row(r)
-        target = main if r["zone"] == "main" else extra
-        target.extend([r["card_id"]] * int(r["quantity"]))
+    main: list[int] = []
+    extra: list[int] = []
+    for zone, target in (("main", main), ("extra", extra)):
+        for cid, n in zones[zone].items():
+            target.extend([cid] * n)
     return {"main": main, "extra": extra, "names": names, "info": info}
 
 

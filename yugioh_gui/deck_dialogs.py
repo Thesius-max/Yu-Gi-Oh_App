@@ -1,11 +1,13 @@
 """Dialoge des Deck-Tabs: Kombo-aus-Deck, Referenz-Korpus, Listen-Diff,
-Einkaufsliste.
+Einkaufsliste, Side-Plan, Starthand-Statistik.
 
 ComboFromDeckDialog (Bausteine aus Deck-Karten ankreuzen),
 ReferenceDeckDialog (Meta-Listen als .ydk in den Korpus importieren;
 binden keinen Bestand), DeckCorpusDiffDialog (kopiengenauer
 Vergleich Main+Extra gegen eine Referenz-Liste) und ShoppingListDialog
-(fehlende Karten ueber alle eigenen Decks, mit Export).
+(fehlende Karten ueber alle eigenen Decks, mit Export), SidePlanDialog
+(je Matchup Karten rein/raus mit Live-Pruefung) und StarthandStatsDialog
+(Monte-Carlo-Statistik der Startbarkeit je Kombo-Linie).
 """
 
 from __future__ import annotations
@@ -15,10 +17,10 @@ import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QFileDialog, QFormLayout,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QTextBrowser,
-    QVBoxLayout
+    QAbstractItemView, QComboBox, QDialog, QFileDialog,
+    QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
+    QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout
 )
 
 import yugioh_db as ydb
@@ -27,8 +29,9 @@ from . import navigation
 from .exporting import (
     resolve_export_path, write_csv_file, write_text_file, write_text_pdf
 )
-from .labels import ZONE_LABELS, import_report_lines
+from .labels import ZONE_LABELS, import_report_lines, pct
 from .repository import CardRepository
+from .widgets import section_label
 
 
 class ComboFromDeckDialog(QDialog):
@@ -46,7 +49,7 @@ class ComboFromDeckDialog(QDialog):
         self.name_edit.setPlaceholderText("z.B. 'Karte X → Endboard Y'")
         form.addRow("Name", self.name_edit)
         v.addLayout(form)
-        v.addWidget(QLabel("Bausteine ankreuzen:"))
+        v.addWidget(section_label("Bausteine ankreuzen"))
         self.list = QListWidget()
         for zone in ("main", "extra"):
             rows = ydb.deck_cards(repo.db_path, deck_id, zone)
@@ -422,3 +425,237 @@ class ShoppingListDialog(QDialog):
             return
         self.summary.setText(self.summary.text().split("  ·  ")[0]
                              + f"  ·  exportiert nach {path}")
+        navigation.show_status(f"Einkaufsliste exportiert nach {path}")
+
+
+class SidePlanDialog(QDialog):
+    """Side-Plan anlegen/bearbeiten: Name, Notiz und zwei Spalten -- 'Rein'
+    listet die Side-Deck-Karten, 'Raus' die Main/Extra-Karten, je mit
+    Anzahl 0…Kopien. Die Pruefung (side_plan_preview) laeuft live mit und
+    blockiert nie. Speichert erst mit 'Speichern'."""
+
+    def __init__(self, repo: CardRepository, deck_id: int,
+                 plan_id: int | None = None, parent=None):
+        super().__init__(parent)
+        self.repo = repo
+        self.deck_id = deck_id
+        self.plan_id = plan_id
+        self.setWindowTitle("Side-Plan bearbeiten" if plan_id else "Neuer Side-Plan")
+        self.resize(720, 560)
+        db = repo.db_path
+        plan = ydb.get_side_plan(db, plan_id) if plan_id else None
+        chosen = ydb.side_plan_cards(db, plan_id) if plan_id else {"in": {}, "out": {}}
+
+        v = QVBoxLayout(self)
+        form = QFormLayout()
+        self.name_edit = QLineEdit(plan["name"] if plan else "")
+        self.name_edit.setPlaceholderText("z. B. gegen Snake-Eye, Going Second")
+        form.addRow("Matchup:", self.name_edit)
+        self.notes_edit = QPlainTextEdit((plan["notes"] or "") if plan else "")
+        self.notes_edit.setPlaceholderText("Warum? Worauf achten?")
+        self.notes_edit.setFixedHeight(64)
+        form.addRow("Notiz:", self.notes_edit)
+        v.addLayout(form)
+
+        cols = QHBoxLayout()
+        side = ydb.deck_cards(db, deck_id, "side")
+        main_extra = (list(ydb.deck_cards(db, deck_id, "main"))
+                      + list(ydb.deck_cards(db, deck_id, "extra")))
+        self.in_table = self._card_table(side, chosen["in"])
+        self.out_table = self._card_table(main_extra, chosen["out"])
+        for title, note, table in (
+            ("Rein", "aus dem Side Deck", self.in_table),
+            ("Raus", "aus Main/Extra", self.out_table),
+        ):
+            box = QVBoxLayout()
+            box.addWidget(section_label(title, note))
+            box.addWidget(table, stretch=1)
+            cols.addLayout(box)
+        v.addLayout(cols, stretch=1)
+        if not side:
+            hint = QLabel("Das Side Deck ist leer — lege zuerst Karten mit "
+                          "„+ Side…“ oder „→ Side“ hinein.")
+            hint.setObjectName("HintLabel")
+            hint.setWordWrap(True)
+            v.addWidget(hint)
+
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        v.addWidget(self.summary)
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = QPushButton("Abbrechen")
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        self.ok_btn = QPushButton("Speichern")
+        self.ok_btn.setDefault(True)
+        self.ok_btn.clicked.connect(self._save)
+        row.addWidget(self.ok_btn)
+        v.addLayout(row)
+        self.name_edit.textChanged.connect(self._update)
+        self._update()
+
+    def _card_table(self, rows, chosen: dict[int, int]) -> QTableWidget:
+        table = QTableWidget(len(rows), 2)
+        table.setHorizontalHeaderLabels(["Karte", "Anzahl"])
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        table.verticalHeader().setVisible(False)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        table.setColumnWidth(1, 70)
+        for i, r in enumerate(rows):
+            item = QTableWidgetItem(f"{r['name']}  ({r['quantity']}×)")
+            item.setData(Qt.ItemDataRole.UserRole, r["card_id"])
+            table.setItem(i, 0, item)
+            spin = QSpinBox()
+            spin.setRange(0, int(r["quantity"]))
+            spin.setValue(min(chosen.get(r["card_id"], 0), int(r["quantity"])))
+            spin.valueChanged.connect(self._update)
+            table.setCellWidget(i, 1, spin)
+        return table
+
+    @staticmethod
+    def _counts(table: QTableWidget) -> dict[int, int]:
+        out = {}
+        for i in range(table.rowCount()):
+            n = table.cellWidget(i, 1).value()
+            if n:
+                out[table.item(i, 0).data(Qt.ItemDataRole.UserRole)] = n
+        return out
+
+    def spin_for(self, direction: str, card_id: int) -> QSpinBox | None:
+        """Spinbox einer Karte ('in'/'out') -- fuer Tests und Fokus."""
+        table = self.in_table if direction == "in" else self.out_table
+        for i in range(table.rowCount()):
+            if table.item(i, 0).data(Qt.ItemDataRole.UserRole) == card_id:
+                return table.cellWidget(i, 1)
+        return None
+
+    def values(self) -> tuple[dict[int, int], dict[int, int]]:
+        return self._counts(self.in_table), self._counts(self.out_table)
+
+    def _update(self) -> None:
+        ins, outs = self.values()
+        notes = ydb.side_plan_preview(self.repo.db_path, self.deck_id, ins, outs)
+        text = f"Rein {sum(ins.values())} · Raus {sum(outs.values())}"
+        text += ("  —  ⚠ " + "; ".join(notes)) if notes else "  —  ✓ stimmig"
+        self.summary.setText(text)
+        self.ok_btn.setEnabled(bool(self.name_edit.text().strip()))
+
+    def _save(self) -> None:
+        name = self.name_edit.text().strip()
+        if not name:
+            return
+        db = self.repo.db_path
+        notes = self.notes_edit.toPlainText()
+        if self.plan_id is None:
+            self.plan_id = ydb.create_side_plan(db, self.deck_id, name, notes)
+        else:
+            ydb.update_side_plan(db, self.plan_id, name, notes)
+        ins, outs = self.values()
+        ydb.set_side_plan_cards(db, self.plan_id, ins, outs)
+        self.accept()
+
+
+class StarthandStatsDialog(QDialog):
+    """Starthand-Statistik: zieht viele Haende (simulate_opening_hands) und
+    zeigt, wie oft mindestens eine, zwei oder drei Kombo-Linien startbar
+    sind, wie oft Linie + Handtrap zusammenkommen, welche Linien am
+    haeufigsten gehen und Beispiel-Bricks."""
+
+    HANDS = 10000
+
+    def __init__(self, repo: CardRepository, deck_id: int, hand_size: int = 5,
+                 parent=None, rng=None):
+        super().__init__(parent)
+        self.repo = repo
+        self.deck_id = deck_id
+        self._rng = rng
+        self.result: dict = {}
+        self.setWindowTitle("Starthand-Statistik")
+        self.resize(620, 560)
+        v = QVBoxLayout(self)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Handgröße:"))
+        self.hand_cb = QComboBox()
+        self.hand_cb.addItem("5 (First)", 5)
+        self.hand_cb.addItem("6 (Second)", 6)
+        self.hand_cb.setCurrentIndex(max(self.hand_cb.findData(hand_size), 0))
+        self.hand_cb.currentIndexChanged.connect(self.recompute)
+        row.addWidget(self.hand_cb)
+        self.again_btn = QPushButton("Neu ziehen")
+        self.again_btn.clicked.connect(self.recompute)
+        row.addWidget(self.again_btn)
+        row.addStretch()
+        v.addLayout(row)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        v.addWidget(self.summary)
+        v.addWidget(section_label("Linien", "wie oft startbar (≥1 Starter in der Hand)"))
+        self.lines_table = QTableWidget(0, 3)
+        self.lines_table.setHorizontalHeaderLabels(["Kombo-Linie", "Boss", "Startbar"])
+        self.lines_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.lines_table.verticalHeader().setVisible(False)
+        header = self.lines_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.lines_table.setColumnWidth(2, 80)
+        v.addWidget(self.lines_table, stretch=1)
+        v.addWidget(section_label("Beispiel-Bricks", "Hände ohne startbare Linie"))
+        self.bricks = QListWidget()
+        self.bricks.setWordWrap(True)
+        v.addWidget(self.bricks, stretch=1)
+        self.note = QLabel()
+        self.note.setObjectName("HintLabel")
+        self.note.setWordWrap(True)
+        v.addWidget(self.note)
+        close = QPushButton("Schließen")
+        close.clicked.connect(self.accept)
+        v.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+        self.recompute()
+
+    def recompute(self) -> None:
+        res = ydb.simulate_opening_hands(
+            self.repo.db_path, self.deck_id, self.hand_cb.currentData(),
+            n=self.HANDS, rng=self._rng)
+        self.result = res
+        self.lines_table.setRowCount(0)
+        self.bricks.clear()
+        self.note.setText("")
+        if not res["deck_size"]:
+            self.summary.setText("Das Main Deck ist leer.")
+            return
+        if not res["lines"]:
+            self.summary.setText(
+                "Keine Kombo-Linie hat einen Starter in diesem Main Deck. "
+                "Stufe im Kombos-Tab Bausteine als „Starter“ ein, dann zeigt "
+                "die Statistik, wie oft deine Linien startbar sind.")
+            return
+        dist = res["lines_dist"]
+        self.summary.setText(
+            f"Mindestens eine Linie startbar: <b>{pct(res['p_any_line'])}</b> · "
+            f"Linie + Handtrap: <b>{pct(res['p_line_and_handtrap'])}</b> · "
+            f"Brick: <b>{pct(res['p_brick'])}</b><br>"
+            f"Startbare Linien je Hand: 0 → {pct(dist[0])} · 1 → {pct(dist[1])} · "
+            f"2 → {pct(dist[2])} · 3+ → {pct(dist[3])}")
+        for line in res["lines"]:
+            r = self.lines_table.rowCount()
+            self.lines_table.insertRow(r)
+            self.lines_table.setItem(r, 0, QTableWidgetItem(line["name"]))
+            self.lines_table.setItem(r, 1, QTableWidgetItem(line["boss"] or "—"))
+            cell = QTableWidgetItem(pct(line["p"]))
+            cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.lines_table.setItem(r, 2, cell)
+        for hand in res["brick_examples"]:
+            self.bricks.addItem(" · ".join(hand))
+        if not res["brick_examples"]:
+            self.bricks.addItem("Kein Brick gezogen.")
+        hands = f"{res['n']:,}".replace(",", ".")
+        self.note.setText(
+            f"Simulation mit {hands} Händen aus {res['deck_size']} Karten; "
+            f"exakt gerechnet ist mindestens eine Linie zu "
+            f"{pct(res['exact_any_line'])} startbar. Startbar heißt: ein "
+            "Starter-Baustein der Linie liegt in der Hand.")

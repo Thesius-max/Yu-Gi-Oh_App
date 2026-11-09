@@ -9,9 +9,9 @@ Blatt-Modul notation (geteilt mit dem Handbuch).
 from __future__ import annotations
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QColor, QTextCursor
+from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QFormLayout, QGroupBox,
+    QComboBox, QDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMessageBox, QPushButton, QSplitter, QStackedWidget,
     QTextEdit, QVBoxLayout, QWidget
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 import yugioh_db as ydb
 
 from .carddetail import CardSearchDialog
-from .widgets import EmptyHintList
+from .widgets import EmptyHintList, StepList, section_label
 from .labels import PIECE_ROLE_DATA, ROLE_DE
 from .notation import NOTATION_MD
 from .repository import CardRepository
@@ -55,10 +55,6 @@ class ComboPlaybackDialog(QDialog):
     normal, kommende abgeblendet. Reine Anzeige; Pfeiltasten oder Buttons
     navigieren."""
 
-    _DONE = QColor("#efe9f5")
-    _CURRENT = QColor("#d4af37")
-    _UPCOMING = QColor("#9b90b5")
-
     def __init__(self, steps: list[str], title: str, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f"Durchspielen — {title}")
@@ -67,11 +63,8 @@ class ComboPlaybackDialog(QDialog):
         self._idx = 0
 
         layout = QVBoxLayout(self)
-        self.list = QListWidget()
-        self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        for s in steps:
-            QListWidgetItem(s, self.list)
+        self.list = StepList()
+        self.list.set_steps(steps)
         layout.addWidget(self.list, stretch=1)
 
         nav = QHBoxLayout()
@@ -106,17 +99,7 @@ class ComboPlaybackDialog(QDialog):
             self._render()
 
     def _render(self) -> None:
-        for i in range(self.list.count()):
-            it = self.list.item(i)
-            font = it.font()
-            font.setBold(i == self._idx)
-            it.setFont(font)
-            it.setForeground(
-                self._CURRENT if i == self._idx
-                else self._DONE if i < self._idx
-                else self._UPCOMING
-            )
-        self.list.scrollToItem(self.list.item(self._idx))
+        self.list.set_current(self._idx)
         self.pos_label.setText(f"Schritt {self._idx + 1}/{len(self._steps)}")
         self.prev_btn.setEnabled(self._idx > 0)
         self.next_btn.setEnabled(self._idx < len(self._steps) - 1)
@@ -135,6 +118,8 @@ class ComboView(QWidget):
         super().__init__()
         self.repo = repo
         self.combo_id: int | None = None
+        # Setzt MainWindow: Kombo im Spielfeld ueben (combo_id).
+        self.play_combo_callback = None
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
@@ -156,7 +141,7 @@ class ComboView(QWidget):
         self._search_timer.timeout.connect(self.refresh)
         self.search_edit.textChanged.connect(self._search_timer.start)
         lv.addWidget(self.search_edit)
-        lv.addWidget(QLabel("Meine Kombos:"))
+        lv.addWidget(section_label("Meine Kombos"))
         self.combo_list = EmptyHintList()
         self.combo_list.currentItemChanged.connect(self._on_select)
         lv.addWidget(self.combo_list, stretch=1)
@@ -206,9 +191,17 @@ class ComboView(QWidget):
         form.addRow("Notizen", self.notes_edit)
         rv.addLayout(form)
 
-        rv.addWidget(QLabel("Bausteine:"))
+        rv.addWidget(section_label("Bausteine"))
         self.pieces = QListWidget()
         self.pieces.currentItemChanged.connect(self._on_piece_selected)
+        # Kleine Mindesthoehen: der Editor soll das Hauptfenster nicht
+        # hochdruecken (Statusleiste); mehr Platz verteilen die Stretches.
+        self.pieces.setMinimumHeight(40)
+        # Entf entfernt den gewaehlten Baustein (nur mit Fokus auf der Liste).
+        self.piece_delete_shortcut = QShortcut(
+            QKeySequence(QKeySequence.StandardKey.Delete), self.pieces)
+        self.piece_delete_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        self.piece_delete_shortcut.activated.connect(self._remove_piece)
         rv.addWidget(self.pieces, stretch=1)
         piece_row = QHBoxLayout()
         add_piece_btn = QPushButton("+ Baustein\u2026")
@@ -240,18 +233,24 @@ class ComboView(QWidget):
         self.coll_status.setWordWrap(True)
         cb_l.addWidget(self.coll_status)
         self.coll_missing = QListWidget()
+        self.coll_missing.setMinimumHeight(40)
         cb_l.addWidget(self.coll_missing)
         rv.addWidget(coll_box, stretch=1)
 
         steps_head = QHBoxLayout()
-        steps_head.addWidget(QLabel(
-            "Schritte (eine Zeile pro Schritt — speichert automatisch):"
-        ))
+        steps_head.addWidget(section_label(
+            "Schritte", "eine Zeile pro Schritt, speichert automatisch"))
         steps_head.addStretch()
         play_btn = QPushButton("Durchspielen…")
         play_btn.setToolTip("Die Schritte Schritt für Schritt durchgehen")
         play_btn.clicked.connect(self._play_steps)
         steps_head.addWidget(play_btn)
+        self.practice_btn = QPushButton("Im Spielfeld üben")
+        self.practice_btn.setToolTip(
+            "Ins Spielfeld wechseln: die Bausteine in die Starthand, die "
+            "Schritte als Begleiter daneben")
+        self.practice_btn.clicked.connect(self._practice_on_board)
+        steps_head.addWidget(self.practice_btn)
         notation_btn = QPushButton("Notation…")
         notation_btn.clicked.connect(self._show_notation_help)
         steps_head.addWidget(notation_btn)
@@ -263,6 +262,7 @@ class ComboView(QWidget):
             "<AKTION> <Karte> (<Quelle>) [Req: …] -> <Folge> | Lock: …\n"
             "z. B.  NS Soul -> Eff1: Add 1 Archfiend Lvl ≤4 (Deck): Bone"
         )
+        self.steps_edit.setMinimumHeight(48)
         rv.addWidget(self.steps_edit, stretch=1)
         # Notation-Pruefung: nur Hinweis, nie blockierend.
         self.lint_label = QLabel("")
@@ -374,6 +374,11 @@ class ComboView(QWidget):
 
     def _on_filter_changed(self, _index: int) -> None:
         self.refresh()
+
+    def focus_search(self) -> None:
+        """Strg+F: ins Suchfeld dieses Tabs springen (Text markiert)."""
+        self.search_edit.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.search_edit.selectAll()
 
     def focus_combo(self, combo_id: int) -> None:
         """Von aussen (Deck-Tab): Kombo anzeigen und auswaehlen; steht sie
@@ -810,6 +815,12 @@ class ComboView(QWidget):
             return
         title = self.name_edit.text().strip() or "Kombo"
         ComboPlaybackDialog(steps, title, self).exec()
+
+    def _practice_on_board(self) -> None:
+        if self.combo_id is None or self.play_combo_callback is None:
+            return
+        self.flush_pending()
+        self.play_combo_callback(self.combo_id)
 
     def _show_notation_help(self) -> None:
         dlg = QDialog(self)

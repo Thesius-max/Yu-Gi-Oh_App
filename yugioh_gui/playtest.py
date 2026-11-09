@@ -6,8 +6,11 @@ Stapel- und Regel-Dialogen (playtest_dialogs), wertbasiertem Undo-Stack
 und Kombo-Recorder (Zuege als Notation-Entwurf, _RecordSaveDialog speichert
 als Kombo mit Heimat-Deck). Die Regeln selbst (_rules) sind reine
 Funktionen; die View setzt sie je Modus um: aus / warnen (Protokoll) /
-erzwingen (Rueckfrage 'per Effekt erlaubt?'). Keine Persistenz -- der
-Spielzustand lebt nur in der GUI.
+erzwingen (Rueckfrage 'per Effekt erlaubt?'). Menue "Üben": Kombo-
+Begleiter (gespeicherte Kombo -> Bausteine in die Starthand, Schritte
+daneben, Karten des aktuellen Schritts markiert; Zuege macht der Benutzer)
+und Side-Plan (Deck nach dem Siden). Keine Persistenz -- der Spielzustand
+lebt nur in der GUI.
 """
 
 from __future__ import annotations
@@ -18,8 +21,8 @@ import random
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QTimer, Qt, Signal
 from PySide6.QtGui import (
-    QBrush, QColor, QCursor, QImage, QKeySequence, QPainter, QPen, QPixmap,
-    QPixmapCache, QPolygonF, QShortcut, QTransform
+    QActionGroup, QBrush, QColor, QCursor, QImage, QKeySequence, QPainter,
+    QPen, QPixmap, QPixmapCache, QPolygonF, QShortcut, QTransform
 )
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
@@ -40,12 +43,13 @@ from .images import (
     placeholder_pixmap, scale_pixmap,
 )
 from .playtest_dialogs import (
-    _MaterialDialog, _PileDialog, _RecordSaveDialog, _StatDialog,
-    _TokenDialog, _TopDeckDialog,
+    _ComboPickDialog, _ComboStartDialog, _MaterialDialog, _PileDialog,
+    _RecordSaveDialog, _StatDialog, _TokenDialog, _TopDeckDialog,
 )
 from .repository import CardRepository
 from .tasks import ImageLoader, ImageSignals
 from .theme import _BG, _GOLD, _TEXT
+from .widgets import StepList, menu_button, section_label, set_section_text
 
 # ---------------------------------------------------------------------------
 # Spielfeld — eigener Tab
@@ -73,6 +77,24 @@ _ARROW_DIRS = {
 }
 
 
+def step_card_ids(step: str, pieces: list[tuple[int, list[str]]]) -> set[int]:
+    """Karten (card_ids) eines Kombo-Schritts: Bausteine, deren deutscher
+    oder englischer Name im Schritttext steht (casefold). Laengere Namen
+    zuerst, ihr Fundstueck wird ausgeblendet -- 'Branded Fusion' zaehlt dann
+    nicht auch noch als 'Fusion'. Kurznamen erkennt das bewusst nicht."""
+    text = step.casefold()
+    names = sorted(
+        ((name.casefold(), cid) for cid, ns in pieces for name in ns if name),
+        key=lambda x: -len(x[0]),
+    )
+    found: set[int] = set()
+    for name, cid in names:
+        if name in text:
+            found.add(cid)
+            text = text.replace(name, "\0")
+    return found
+
+
 class _BoardCard(QLabel):
     """Anzeige einer Karte auf dem Brett/Hand. Linksklick = aufnehmen/anwaehlen,
     Rechtsklick = Kontextmenue. Das fertige Pixmap (offen/verdeckt, ggf. gedreht)
@@ -81,7 +103,7 @@ class _BoardCard(QLabel):
     context = Signal(object, QPoint)    # _CardInst, globale Position
 
     def __init__(self, inst: _CardInst, pixmap: QPixmap,
-                 held: bool = False, parent=None):
+                 held: bool = False, marked: bool = False, parent=None):
         super().__init__(parent)
         self.inst = inst
         self.setPixmap(pixmap)
@@ -89,6 +111,8 @@ class _BoardCard(QLabel):
         self.setToolTip(inst.name)
         if held:
             self.setObjectName("HeldCard")
+        # Karte des aktuellen Kombo-Schritts (Begleiter): gestrichelter Goldrand.
+        self.setProperty("comboMark", marked)
 
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.MouseButton.RightButton:
@@ -173,6 +197,11 @@ class PlayTestView(QWidget):
         self._ruling_counts: dict[int, int] = {}   # eigene Rulings je Karte
         self.rule_mode = "warn"
         self.open_combo_callback = None   # setzt MainWindow
+        # Ueben: Side-Plan (Deck nach dem Siden) und Kombo-Begleiter. Beides
+        # gilt fuer das gewaehlte Deck; ein Deckwechsel setzt es zurueck.
+        self._side_plan_id: int | None = None
+        self._combo: dict | None = None    # combo_id, name, steps, pieces, start, fill
+        self._mark_ids: set[int] = set()   # Karten des aktuellen Schritts
 
         # Kombo-Recorder (alles wandert mit in die Undo-Snapshots).
         self._recording = False
@@ -226,10 +255,24 @@ class PlayTestView(QWidget):
         self.undo_btn.setEnabled(False)
         self.undo_btn.clicked.connect(self.undo)
         bar.addWidget(self.undo_btn)
-        QShortcut(
-            QKeySequence.StandardKey.Undo, self, self.undo,
-            context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
-        )
+        self.practice_btn = menu_button("Üben ▾", (
+            ("Kombo üben…", self.practice_combo,
+             "Gespeicherte Kombo: Bausteine in die Starthand, die Schritte "
+             "als Begleiter neben dem Brett"),
+            ("Kombo-Begleiter beenden", self.end_combo, ""),
+        ))
+        menu = self.practice_btn.menu()
+        menu.addSeparator()
+        self.side_menu = menu.addMenu("Side-Plan")
+        self.side_menu.setToolTipsVisible(True)
+        self.side_menu.aboutToShow.connect(self._fill_side_menu)
+        self._side_group = QActionGroup(self)
+        self._side_group.setExclusive(True)
+        # Kontext ausdruecklich setzen: das context=-Argument im Funktor-
+        # Konstruktor greift nicht (bliebe WindowShortcut = ganzes Fenster).
+        self.undo_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self)
+        self.undo_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.undo_shortcut.activated.connect(self.undo)
         outer.addLayout(bar)
 
         # -- Zug- und Phasenleiste -------------------------------------------
@@ -253,6 +296,9 @@ class PlayTestView(QWidget):
         self.end_turn_btn.clicked.connect(self.end_turn)
         turn_bar.addWidget(self.end_turn_btn)
         turn_bar.addStretch()
+        # In der Zugleiste statt oben: die Werkzeugleiste bestimmt sonst die
+        # Mindestbreite des Fensters.
+        turn_bar.addWidget(self.practice_btn)
         self.rules_cb = QComboBox()
         for key, label in R.MODES:
             self.rules_cb.addItem(label, key)
@@ -311,7 +357,7 @@ class PlayTestView(QWidget):
         left.addWidget(board, alignment=Qt.AlignmentFlag.AlignHCenter)
 
         # -- Hand ------------------------------------------------------------
-        self.hand_label = QLabel("Hand")
+        self.hand_label = section_label("Hand")
         self.hand_label.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         left.addWidget(self.hand_label)
         self._hand_host = QWidget()
@@ -372,7 +418,45 @@ class PlayTestView(QWidget):
             b.setToolTip(tip)
             b.clicked.connect(slot)
             side.addWidget(b)
-        side.addWidget(QLabel("Protokoll"))
+        # Kombo-Begleiter (nur sichtbar, solange eine Kombo geuebt wird).
+        self.combo_panel = QWidget()
+        cp = QVBoxLayout(self.combo_panel)
+        cp.setContentsMargins(0, 0, 0, 0)
+        self.combo_title = section_label("Kombo")
+        cp.addWidget(self.combo_title)
+        self.combo_steps = StepList()
+        self.combo_steps.setMinimumHeight(60)
+        cp.addWidget(self.combo_steps, stretch=1)
+        nav = QHBoxLayout()
+        self.combo_prev_btn = QPushButton("◀")
+        self.combo_prev_btn.setToolTip("Vorheriger Schritt (Strg+←)")
+        self.combo_prev_btn.clicked.connect(lambda: self.combo_step(-1))
+        self.combo_pos = QLabel()
+        self.combo_pos.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.combo_next_btn = QPushButton("▶")
+        self.combo_next_btn.setToolTip("Nächster Schritt (Strg+→)")
+        self.combo_next_btn.clicked.connect(lambda: self.combo_step(1))
+        end_btn = QPushButton("Beenden")
+        end_btn.clicked.connect(self.end_combo)
+        nav.addWidget(self.combo_prev_btn)
+        nav.addWidget(self.combo_pos, stretch=1)
+        nav.addWidget(self.combo_next_btn)
+        nav.addWidget(end_btn)
+        cp.addLayout(nav)
+        self.combo_where = QLabel()
+        self.combo_where.setObjectName("HintLabel")
+        self.combo_where.setWordWrap(True)
+        cp.addWidget(self.combo_where)
+        self.combo_panel.setVisible(False)
+        side.addWidget(self.combo_panel, stretch=1)
+        self.combo_next_shortcut = QShortcut(QKeySequence("Ctrl+Right"), self)
+        self.combo_next_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.combo_next_shortcut.activated.connect(lambda: self.combo_step(1))
+        self.combo_prev_shortcut = QShortcut(QKeySequence("Ctrl+Left"), self)
+        self.combo_prev_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.combo_prev_shortcut.activated.connect(lambda: self.combo_step(-1))
+
+        side.addWidget(section_label("Protokoll"))
         self.log_list = QListWidget()
         self.log_list.setObjectName("RuleLog")
         self.log_list.setWordWrap(True)
@@ -402,6 +486,7 @@ class PlayTestView(QWidget):
         new_id = self.deck_cb.currentData()
         if new_id != self._deck_id:
             self._deck_id = new_id
+            self._clear_practice()
             self.reset()
         else:
             self.reload_ruling_counts()   # Rulings evtl. in anderem Tab geaendert
@@ -414,7 +499,25 @@ class PlayTestView(QWidget):
             self.deck_cb.blockSignals(False)
             return
         self._deck_id = self.deck_cb.currentData()
+        self._clear_practice()
         self.reset()
+
+    def select_deck(self, deck_id: int) -> bool:
+        """Deck per ID waehlen (Sprung aus dem Kombos-Tab). False, wenn es
+        das Deck nicht gibt oder der Benutzer eine Aufzeichnung behaelt."""
+        idx = self.deck_cb.findData(deck_id)
+        if idx < 0:
+            return False
+        if idx != self.deck_cb.currentIndex():
+            self.deck_cb.setCurrentIndex(idx)
+        return self._deck_id == deck_id
+
+    def _clear_practice(self) -> None:
+        """Side-Plan und Kombo-Begleiter gehoeren zum alten Deck."""
+        self._side_plan_id = None
+        self._combo = None
+        self._mark_ids = set()
+        self.combo_panel.setVisible(False)
 
     def _hand_size(self) -> int:
         return self.hand_size_cb.currentData() or 5
@@ -430,6 +533,15 @@ class PlayTestView(QWidget):
             f"{len(self._rec_log)} protokollierten Schritte — fortfahren?",
         )
         return answer == QMessageBox.StandardButton.Yes
+
+    def confirm_discard_recording(self) -> bool:
+        """Oeffentlich fuer MainWindow (Wiederherstellen einer Sicherung)."""
+        return self._confirm_discard_recording()
+
+    def restart(self) -> None:
+        """Neues Spiel ohne Uebungs-Zustand (Daten haben sich geaendert)."""
+        self._clear_practice()
+        self.reset()
 
     def _reset_clicked(self) -> None:
         """Button-Variante von reset(): warnt, wenn eine Aufzeichnung läuft."""
@@ -448,8 +560,21 @@ class PlayTestView(QWidget):
         self.game = g = Game()
         g.going_first = self._hand_size() == 5
         g.turn = 1 if g.going_first else 2
+        plan_note = ""
         if self._deck_id is not None and self.repo.exists():
-            data = ydb.deck_play_lists(self.repo.db_path, self._deck_id)
+            try:
+                data = ydb.deck_play_lists(
+                    self.repo.db_path, self._deck_id, self._side_plan_id)
+            except ValueError:                 # Plan inzwischen geloescht
+                self._side_plan_id = None
+                data = ydb.deck_play_lists(self.repo.db_path, self._deck_id)
+            if self._side_plan_id is not None:
+                plan = next((p for p in ydb.list_side_plans(
+                    self.repo.db_path, self._deck_id)
+                    if p["plan_id"] == self._side_plan_id), None)
+                if plan is not None:
+                    plan_note = (f" · Side-Plan {plan['name']}: "
+                                 f"+{plan['n_in']} / −{plan['n_out']}")
             self._names = dict(data["names"])
             self._info = dict(data["info"])
             g.me.deck = list(data["main"])
@@ -459,9 +584,14 @@ class PlayTestView(QWidget):
                 collections.Counter(data["main"]) + collections.Counter(data["extra"])
             )
             random.shuffle(g.me.deck)
-            for _ in range(self._hand_size()):
-                if g.me.deck:
-                    g.me.hand.append(self._mk_inst(g.me.deck.pop(0)))
+            start = self._combo["start"] if self._combo else []
+            for cid in start:                   # Kombo-Begleiter: feste Karten
+                if cid in g.me.deck:
+                    g.me.deck.remove(cid)
+                    g.me.hand.append(self._mk_inst(cid))
+            fill = self._combo["fill"] if self._combo else True
+            while fill and len(g.me.hand) < self._hand_size() and g.me.deck:
+                g.me.hand.append(self._mk_inst(g.me.deck.pop(0)))
         else:
             self._names, self._info = {}, {}
             self._extra_ids = set()
@@ -469,8 +599,179 @@ class PlayTestView(QWidget):
         self._ruling_counts = self._load_ruling_counts()
         self.log_list.clear()
         self._log("Neues Spiel — " + ("du beginnst" if g.going_first
-                                      else "du bist Zweiter"))
+                                      else "du bist Zweiter") + plan_note)
+        if self._combo:
+            self._log(f"Kombo üben: {self._combo['name']}")
+            self.combo_steps.set_current(0)
+            self._update_combo_marks()
         self._render()
+
+    # -- Ueben: Kombo-Begleiter & Side-Plan -----------------------------------
+
+    def _combo_entries(self) -> list[tuple[int, str]]:
+        """Kombos fuer den Waehler: Hauptlinien mit Heimat-Deck = Spielfeld-
+        Deck zuerst, Varianten eingerueckt darunter."""
+        db = self.repo.db_path
+        mains = sorted(ydb.list_combos(db), key=lambda c: (
+            c["deck_id"] != self._deck_id, c["name"].casefold()))
+        variants = ydb.combo_variants_by_parent(db)
+        out: list[tuple[int, str]] = []
+        for c in mains:
+            home = "  (Heimat-Deck)" if c["deck_id"] == self._deck_id else ""
+            out.append((c["combo_id"], c["name"] + home))
+            for v in variants.get(c["combo_id"], []):
+                out.append((v["combo_id"], f"    ↳ {v['name']}"))
+        return out
+
+    def practice_combo(self) -> None:
+        """Menue 'Kombo üben…': Kombo waehlen, dann Starthand festlegen."""
+        if self._deck_id is None or not self.repo.exists():
+            QMessageBox.information(self, "Kombo üben", "Kein Deck gewählt.")
+            return
+        entries = self._combo_entries()
+        if not entries:
+            QMessageBox.information(
+                self, "Kombo üben",
+                "Noch keine Kombos — lege im Kombos-Tab eine an oder zeichne "
+                "eine mit „● Aufzeichnen“ auf.")
+            return
+        dlg = _ComboPickDialog(entries, self)
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        selected = dlg.selected
+        dlg.deleteLater()
+        if accepted and selected is not None:
+            self.choose_combo_start(selected)
+
+    def choose_combo_start(self, combo_id: int) -> bool:
+        """Starthand-Dialog fuer eine Kombo; startet den Begleiter. Vorbelegt
+        sind die Starter-Bausteine, ohne Rollen die Karten der 'Start:'-Notiz."""
+        if self._deck_id is None or not self.repo.exists():
+            return False
+        db = self.repo.db_path
+        combo = ydb.get_combo(db, combo_id)
+        if combo is None:
+            return False
+        main = collections.Counter(
+            ydb.deck_play_lists(db, self._deck_id, self._side_plan_id)["main"])
+        pieces = [p for p in ydb.combo_cards(db, combo_id) if main.get(p["card_id"])]
+        starters = {p["card_id"] for p in pieces if p["role"] == "starter"}
+        if not starters:
+            start_line = next((line for line in (combo["notes"] or "").splitlines()
+                               if line.strip().lower().startswith("start:")), "")
+            starters = step_card_ids(start_line, [
+                (p["card_id"], [p["name"], p["name_en"]]) for p in pieces])
+        rows = [(p["card_id"], p["name"], min(p["quantity"], main[p["card_id"]]),
+                 1 if p["card_id"] in starters else 0) for p in pieces]
+        dlg = _ComboStartDialog(combo["name"], rows, self._hand_size(), self)
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        start, fill = dlg.start_ids(), dlg.fill()
+        dlg.deleteLater()
+        if not accepted:
+            return False
+        return self.start_combo(combo_id, start, fill)
+
+    def start_combo(self, combo_id: int, start: list[int], fill: bool = True) -> bool:
+        """Begleiter starten: neues Spiel mit den Karten 'start' in der Hand
+        (fill: Rest bis zur Handgroesse ziehen) und den Schritten daneben."""
+        if not self._confirm_discard_recording():
+            return False
+        db = self.repo.db_path
+        combo = ydb.get_combo(db, combo_id)
+        if combo is None:
+            return False
+        steps = [r["text"] for r in ydb.combo_steps(db, combo_id)]
+        pieces = [(p["card_id"], [p["name"], p["name_en"]])
+                  for p in ydb.combo_cards(db, combo_id)]
+        self._combo = {"combo_id": combo_id, "name": combo["name"],
+                       "steps": steps, "pieces": pieces,
+                       "start": list(start), "fill": fill}
+        set_section_text(self.combo_title, f"Kombo: {combo['name']}",
+                         "Züge machst du selbst")
+        self.combo_steps.set_steps(steps or ["(Diese Kombo hat noch keine Schritte.)"])
+        self.combo_panel.setVisible(True)
+        self.reset()
+        return True
+
+    def end_combo(self) -> None:
+        if self._combo is None:
+            return
+        self._combo = None
+        self._mark_ids = set()
+        self.combo_panel.setVisible(False)
+        self._render()
+
+    def combo_step(self, delta: int) -> None:
+        if self._combo is None or not self._combo["steps"]:
+            return
+        self.combo_steps.set_current(self.combo_steps.current() + delta)
+        self._update_combo_marks()
+        self._render()
+
+    def _update_combo_marks(self) -> None:
+        if self._combo is None or not self._combo["steps"]:
+            self._mark_ids = set()
+            return
+        step = self._combo["steps"][self.combo_steps.current()]
+        self._mark_ids = step_card_ids(step, self._combo["pieces"])
+
+    def _card_location(self, card_id: int) -> str:
+        """Wo liegt (mindestens ein Exemplar von) card_id gerade?"""
+        g, me = self.game, self.game.me
+        places = []
+        for label, found in (
+            ("Hand", any(c.card_id == card_id for c in me.hand)),
+            ("Feld", any(c.card_id == card_id for c in g.field_cards("me"))),
+            ("GY", any(c.card_id == card_id for c in me.gy)),
+            ("Verbannt", any(c.card_id == card_id for c in me.banished)),
+            ("Deck", card_id in me.deck),
+            ("Extra", card_id in me.extra),
+        ):
+            if found:
+                places.append(label)
+        return "/".join(places) or "—"
+
+    def _render_combo(self) -> None:
+        if self._combo is None:
+            return
+        n = len(self._combo["steps"])
+        idx = self.combo_steps.current()
+        self.combo_pos.setText(f"Schritt {idx + 1}/{n}" if n else "—")
+        self.combo_prev_btn.setEnabled(idx > 0)
+        self.combo_next_btn.setEnabled(idx < n - 1)
+        names = {cid: ns[0] for cid, ns in self._combo["pieces"]}
+        where = [f"{names.get(cid, cid)}: {self._card_location(cid)}"
+                 for cid in sorted(self._mark_ids, key=lambda c: names.get(c, ""))]
+        self.combo_where.setText(
+            "Wo? " + " · ".join(where) if where
+            else "Keine Bausteine im Schritt erkannt (Kurznamen werden nicht markiert).")
+
+    def _fill_side_menu(self) -> None:
+        """Untermenue 'Side-Plan': ohne + die Plaene des Decks (exklusiv)."""
+        self.side_menu.clear()
+        for action in self._side_group.actions():
+            self._side_group.removeAction(action)
+        plans = (ydb.list_side_plans(self.repo.db_path, self._deck_id)
+                 if self._deck_id is not None and self.repo.exists() else [])
+        for plan_id, label, tip in [(None, "ohne", "Main/Extra wie im Deck")] + [
+            (p["plan_id"], f"{p['name']}  (+{p['n_in']} / −{p['n_out']})",
+             p["notes"] or "") for p in plans
+        ]:
+            action = self.side_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(plan_id == self._side_plan_id)
+            action.setToolTip(tip or label)
+            self._side_group.addAction(action)
+            action.triggered.connect(lambda _=False, pid=plan_id: self.set_side_plan(pid))
+        if not plans:
+            hint = self.side_menu.addAction("Pläne legst du im Deck-Tab an (Reiter Notizen)")
+            hint.setEnabled(False)
+
+    def set_side_plan(self, plan_id: int | None) -> None:
+        """Mit Side-Plan spielen: neue Starthand aus Main/Extra nach dem Siden."""
+        if plan_id == self._side_plan_id or not self._confirm_discard_recording():
+            return
+        self._side_plan_id = plan_id
+        self.reset()
 
     def _load_ruling_counts(self) -> dict[int, int]:
         ids = [cid for cid in self._info if cid > 0]
@@ -1661,6 +1962,13 @@ class PlayTestView(QWidget):
         z = self._zone_size(opp)
         return round(z * _CARD_W / _ZONE_W), round(z * _CARD_H / _ZONE_H)
 
+    def changeEvent(self, event) -> None:
+        # Ansicht -> Schriftgroesse: Handzeile/Beschriftungen aendern die
+        # verfuegbare Hoehe -- Brett neu einpassen.
+        if event.type() == QEvent.Type.FontChange:
+            self._fit_timer.start()
+        super().changeEvent(event)
+
     def eventFilter(self, obj, event) -> bool:
         if (event.type() == QEvent.Type.Resize
                 and obj is self._board_scroll.viewport()):
@@ -1814,7 +2122,8 @@ class PlayTestView(QWidget):
     def _make_card(self, inst: _CardInst, board: bool = False,
                    opp: bool = False) -> _BoardCard:
         card = _BoardCard(inst, self._pixmap_for(inst, board, opp),
-                          held=(inst is self._held))
+                          held=(inst is self._held),
+                          marked=(inst.owner == "me" and inst.card_id in self._mark_ids))
         card.setToolTip(self._tooltip(inst))
         card.clicked.connect(self._on_card_clicked)
         card.context.connect(self._on_card_context)
@@ -1929,3 +2238,4 @@ class PlayTestView(QWidget):
             else "● Aufzeichnen"
         )
         self.rec_btn.setEnabled(self._recording or self._deck_id is not None)
+        self._render_combo()

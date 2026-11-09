@@ -3,8 +3,10 @@
 Stapel-Auswahl (_PileDialog), Deck-Top ansehen (_TopDeckDialog),
 Recorder-Speichern (_RecordSaveDialog) und die Regelwerk-Dialoge:
 Material-/Tribut-/Abwurf-Auswahl mit Live-Pruefung (_MaterialDialog),
-Werte-Aenderung (_StatDialog) und Spielmarken (_TokenDialog). Alle sind
-QDialog-Unterklassen mit exec() -- Tests ersetzen exec() auf Klassenebene.
+Werte-Aenderung (_StatDialog) und Spielmarken (_TokenDialog), dazu der
+Kombo-Begleiter: Kombo waehlen (_ComboPickDialog) und Starthand festlegen
+(_ComboStartDialog). Alle sind QDialog-Unterklassen mit exec() -- Tests
+ersetzen exec() auf Klassenebene. Daten kommen fertig von der View.
 """
 
 from __future__ import annotations
@@ -15,6 +17,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QPushButton, QSpinBox, QVBoxLayout
 )
+
+from .widgets import section_label
 
 
 class _PileDialog(QDialog):
@@ -135,8 +139,8 @@ class _RecordSaveDialog(QDialog):
         self.notes_check.setChecked(True)
         lay.addWidget(self.notes_check)
 
-        lay.addWidget(QLabel(f"Protokollierte Schritte ({len(steps)}) — "
-                             "Entwurf, im Kombos-Tab nachschärfen:"))
+        lay.addWidget(section_label(f"Protokollierte Schritte ({len(steps)})",
+                                    "Entwurf, im Kombos-Tab nachschärfen"))
         preview = QListWidget()
         for i, s in enumerate(steps, start=1):
             QListWidgetItem(f"{i}  {s}", preview)
@@ -301,3 +305,103 @@ class _TokenDialog(QDialog):
             "owner": self.side.currentData(),
             "defense": self.defense.isChecked(),
         }
+
+
+class _ComboPickDialog(QDialog):
+    """Kombo fuer den Begleiter waehlen. entries: (combo_id, Beschriftung);
+    Ergebnis in self.selected (combo_id oder None)."""
+
+    def __init__(self, entries: list[tuple[int, str]], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Kombo üben")
+        self.resize(440, 480)
+        self.selected: int | None = None
+        lay = QVBoxLayout(self)
+        lay.addWidget(section_label("Kombo wählen", "Doppelklick startet"))
+        self.listw = QListWidget()
+        for combo_id, label in entries:
+            item = QListWidgetItem(label, self.listw)
+            item.setData(Qt.ItemDataRole.UserRole, combo_id)
+        if self.listw.count():
+            self.listw.setCurrentRow(0)
+        self.listw.itemDoubleClicked.connect(lambda _it: self._take())
+        lay.addWidget(self.listw, stretch=1)
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = QPushButton("Abbrechen")
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        ok = QPushButton("Weiter…")
+        ok.setDefault(True)
+        ok.clicked.connect(self._take)
+        row.addWidget(ok)
+        lay.addLayout(row)
+
+    def _take(self) -> None:
+        item = self.listw.currentItem()
+        if item is not None:
+            self.selected = item.data(Qt.ItemDataRole.UserRole)
+            self.accept()
+
+
+class _ComboStartDialog(QDialog):
+    """Starthand fuer den Kombo-Begleiter: je Main-Deck-Baustein, wie viele
+    Kopien in die Hand kommen (vorbelegt), plus 'Rest zufaellig auffuellen'.
+    pieces: (card_id, Name, max. Kopien, vorbelegt)."""
+
+    def __init__(self, title: str, pieces: list[tuple[int, str, int, int]],
+                 hand_size: int, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Kombo üben — {title}")
+        self.resize(440, 420)
+        lay = QVBoxLayout(self)
+        lay.addWidget(section_label("Starthand", "diese Bausteine kommen in die Hand"))
+        form = QFormLayout()
+        self.spins: dict[int, QSpinBox] = {}
+        for card_id, name, most, preset in pieces:
+            spin = QSpinBox()
+            spin.setRange(0, most)
+            spin.setValue(min(preset, most))
+            spin.valueChanged.connect(self._update)
+            self.spins[card_id] = spin
+            form.addRow(name, spin)
+        lay.addLayout(form)
+        if not pieces:
+            hint = QLabel("Keiner der Bausteine liegt im Main Deck — die Hand "
+                          "wird zufällig gezogen.")
+            hint.setObjectName("HintLabel")
+            hint.setWordWrap(True)
+            lay.addWidget(hint)
+        lay.addStretch()
+        self.fill_check = QCheckBox(f"Rest der Hand zufällig auffüllen (bis {hand_size})")
+        self.fill_check.setChecked(True)
+        lay.addWidget(self.fill_check)
+        self._hand_size = hand_size
+        self.count_label = QLabel()
+        self.count_label.setObjectName("HintLabel")
+        lay.addWidget(self.count_label)
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = QPushButton("Abbrechen")
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        ok = QPushButton("Starten")
+        ok.setDefault(True)
+        ok.clicked.connect(self.accept)
+        row.addWidget(ok)
+        lay.addLayout(row)
+        self._update()
+
+    def _update(self) -> None:
+        n = sum(s.value() for s in self.spins.values())
+        extra = "" if n <= self._hand_size else " — mehr als eine normale Starthand"
+        self.count_label.setText(f"{n} Karte(n) gewählt{extra}")
+
+    def start_ids(self) -> list[int]:
+        out: list[int] = []
+        for card_id, spin in self.spins.items():
+            out.extend([card_id] * spin.value())
+        return out
+
+    def fill(self) -> bool:
+        return self.fill_check.isChecked()

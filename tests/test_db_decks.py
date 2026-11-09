@@ -504,5 +504,154 @@ class ShoppingListTests(CardIdsTestCase):
         self.assertTrue(all(i["missing"] > 0 for i in ydb.shopping_list(self.db)))
 
 
+
+class DeckCareTests(CardIdsTestCase):
+    """Umbenennen, tiefe Kopie, Notizen."""
+
+    def test_rename_and_notes(self):
+        deck = ydb.create_deck(self.db, "Alt")
+        ydb.rename_deck(self.db, deck, "Neu")
+        self.assertIn((deck, "Neu"), [(d["deck_id"], d["name"]) for d in ydb.list_decks(self.db)])
+        self.assertEqual(ydb.deck_notes(self.db, deck), "")
+        ydb.set_deck_notes(self.db, deck, "  Side gegen Fire King  ")
+        self.assertEqual(ydb.deck_notes(self.db, deck), "Side gegen Fire King")
+        ydb.set_deck_notes(self.db, deck, "   ")
+        self.assertEqual(self.scalar("SELECT notes FROM decks WHERE deck_id = ?", (deck,)), None)
+
+    def test_duplicate_is_deep_and_independent(self):
+        src = self.own_deck()
+        side_card = self.main_ids(1)[0]
+        ydb.add_card_to_deck(self.db, src, side_card, zone="side")
+        ydb.set_deck_notes(self.db, src, "Notiz")
+        plan = ydb.create_side_plan(self.db, src, "Gegen X", "warum")
+        out_card = ydb.deck_cards(self.db, src, "main")[0]["card_id"]
+        ydb.set_side_plan_cards(self.db, plan, {side_card: 1}, {out_card: 1})
+        combos_before = self.count("combos")
+
+        copy = ydb.duplicate_deck(self.db, src, "Kopie")
+        rows = lambda d: sorted(tuple(r)[1:] for r in self.query(
+            "SELECT deck_id, card_id, zone, quantity FROM deck_cards WHERE deck_id = ?", (d,)))
+        self.assertEqual(rows(copy), rows(src))
+        self.assertEqual(ydb.deck_notes(self.db, copy), "Notiz")
+        plans = ydb.list_side_plans(self.db, copy)
+        self.assertEqual([(p["name"], p["notes"], p["n_in"], p["n_out"]) for p in plans],
+                         [("Gegen X", "warum", 1, 1)])
+        self.assertEqual(ydb.side_plan_cards(self.db, plans[0]["plan_id"]),
+                         {"in": {side_card: 1}, "out": {out_card: 1}})
+        self.assertEqual(self.count("combos"), combos_before)
+        # Unabhaengig: Original aendern laesst die Kopie in Ruhe.
+        ydb.remove_deck_card(self.db, src, side_card, "side")
+        ydb.delete_side_plan(self.db, plan)
+        self.assertEqual(ydb.deck_counts(self.db, copy)["side"], 1)
+        self.assertEqual(len(ydb.list_side_plans(self.db, copy)), 1)
+        with self.assertRaises(ValueError):
+            ydb.duplicate_deck(self.db, 999_999, "x")
+
+
+class SidePlanTests(CardIdsTestCase):
+    def setUp(self):
+        super().setUp()
+        # Eigenes Deck: 40 Main (13x3 + 1), 2 Extra, Side 3 Karten.
+        ids = self.main_ids(17)
+        self.main_cards, self.side_cards = ids[:14], ids[14:]
+        self.extra_card = self.extra_ids(1)[0]
+        self.deck = ydb.create_deck(self.db, "Side-Test")
+        for cid in self.main_cards[:13]:
+            ydb.add_card_to_deck(self.db, self.deck, cid, count=3)
+        ydb.add_card_to_deck(self.db, self.deck, self.main_cards[13])
+        ydb.add_card_to_deck(self.db, self.deck, self.extra_card, count=2)
+        for cid in self.side_cards:
+            ydb.add_card_to_deck(self.db, self.deck, cid, zone="side", count=2)
+        self.assertEqual(ydb.deck_counts(self.db, self.deck),
+                         {"main": 40, "extra": 2, "side": 6})
+
+    def test_crud_and_cascade(self):
+        a = ydb.create_side_plan(self.db, self.deck, "B-Plan")
+        b = ydb.create_side_plan(self.db, self.deck, "A-Plan", "  ")
+        self.assertEqual([p["name"] for p in ydb.list_side_plans(self.db, self.deck)],
+                         ["A-Plan", "B-Plan"])
+        self.assertIsNone(ydb.get_side_plan(self.db, b)["notes"])
+        ydb.update_side_plan(self.db, a, "C-Plan", "Notiz")
+        self.assertEqual(tuple(ydb.get_side_plan(self.db, a))[2:], ("C-Plan", "Notiz"))
+        ydb.set_side_plan_cards(self.db, a, {self.side_cards[0]: 2, self.side_cards[1]: 0},
+                                {self.main_cards[0]: 2})
+        self.assertEqual(ydb.side_plan_cards(self.db, a),
+                         {"in": {self.side_cards[0]: 2}, "out": {self.main_cards[0]: 2}})
+        ydb.set_side_plan_cards(self.db, a, {}, {})               # ersetzt alles
+        self.assertEqual(ydb.side_plan_cards(self.db, a), {"in": {}, "out": {}})
+        ydb.delete_deck(self.db, self.deck)
+        self.assertEqual(self.count("side_plans", "deck_id = ?", (self.deck,)), 0)
+        self.assertEqual(self.count("side_plan_cards", "plan_id IN (?, ?)", (a, b)), 0)
+
+    def test_check_reports_all_mismatches(self):
+        plan = ydb.create_side_plan(self.db, self.deck, "Plan")
+        ydb.set_side_plan_cards(self.db, plan, {self.side_cards[0]: 2},
+                                {self.main_cards[0]: 2})
+        self.assertEqual(ydb.side_plan_check(self.db, plan), [])
+        name = self.display_name
+        ydb.set_side_plan_cards(
+            self.db, plan,
+            {self.side_cards[0]: 2, self.main_cards[13]: 1},          # nicht im Side
+            {self.main_cards[0]: 2, self.main_cards[1]: 3, self.main_cards[13]: 4})
+        notes = ydb.side_plan_check(self.db, plan)
+        self.assertIn(f"Rein: {name(self.main_cards[13])} — 1× mehr als im Side Deck", notes)
+        self.assertIn(f"Raus: {name(self.main_cards[13])} — 3× mehr als in Main/Extra", notes)
+        self.assertIn("Rein 3 ≠ Raus 9", notes)
+        self.assertIn("Main nach dem Siden: 36 (40-60)", notes)   # 40 - 6 + 2
+        # Vorschau rechnet ungespeicherte Karten genauso.
+        self.assertEqual(
+            ydb.side_plan_preview(self.db, self.deck, {self.side_cards[0]: 2},
+                                  {self.main_cards[0]: 2}), [])
+        with self.assertRaises(ValueError):
+            ydb.side_plan_check(self.db, 999_999)
+
+    def test_play_lists_after_siding(self):
+        plan = ydb.create_side_plan(self.db, self.deck, "Plan")
+        ydb.set_side_plan_cards(
+            self.db, plan, {self.side_cards[0]: 2, self.side_cards[1]: 1},
+            {self.main_cards[0]: 3, self.extra_card: 5})          # mehr als vorhanden
+        base = ydb.deck_play_lists(self.db, self.deck)
+        sided = ydb.deck_play_lists(self.db, self.deck, plan)
+        self.assertEqual(len(base["main"]), 40)
+        self.assertEqual(sided["main"].count(self.main_cards[0]), 0)
+        self.assertEqual(sided["main"].count(self.side_cards[0]), 2)
+        self.assertEqual(sided["main"].count(self.side_cards[1]), 1)
+        self.assertEqual(len(sided["main"]), 40)
+        self.assertEqual(sided["extra"], [])                       # nur 2 vorhanden
+        self.assertIn(self.side_cards[0], sided["names"])
+        self.assertIn(self.side_cards[0], sided["info"])
+
+    def test_extra_card_from_side_goes_to_extra(self):
+        extra_side = self.extra_ids(2)[1]
+        ydb.add_card_to_deck(self.db, self.deck, extra_side, zone="side")
+        plan = ydb.create_side_plan(self.db, self.deck, "ED")
+        ydb.set_side_plan_cards(self.db, plan, {extra_side: 1}, {self.extra_card: 1})
+        sided = ydb.deck_play_lists(self.db, self.deck, plan)
+        self.assertEqual(sorted(sided["extra"]), sorted([self.extra_card, extra_side]))
+        self.assertEqual(ydb.side_plan_check(self.db, plan), [])
+
+    def test_export_lists_notes_and_plans(self):
+        ydb.set_deck_notes(self.db, self.deck, "Grundidee")
+        plan = ydb.create_side_plan(self.db, self.deck, "Gegen Fire King", "Zweiter")
+        ydb.set_side_plan_cards(self.db, plan, {self.side_cards[0]: 1}, {self.main_cards[0]: 2})
+        side_name, main_name = (self.display_name(self.side_cards[0]),
+                                self.display_name(self.main_cards[0]))
+        text = ydb.export_deck_text(self.db, self.deck)
+        self.assertIn("== Notizen ==\n\nGrundidee", text)
+        self.assertIn("Gegen Fire King (+1 / −2)", text)
+        self.assertIn(f"  rein: 1x {side_name}", text)
+        self.assertIn(f"  raus: 2x {main_name}", text)
+        self.assertIn("  Zweiter", text)
+        self.assertIn("  ⚠ Rein 1 ≠ Raus 2", text)
+        md = ydb.export_deck_markdown(self.db, self.deck)
+        self.assertIn("## Notizen\n\nGrundidee", md)
+        self.assertIn("### Gegen Fire King (+1 / −2)", md)
+        self.assertIn("- ⚠ Rein 1 ≠ Raus 2", md)
+        # Ohne Notizen/Plaene keine leeren Abschnitte.
+        other = ydb.create_deck(self.db, "Ohne")
+        self.assertNotIn("Notizen", ydb.export_deck_text(self.db, other))
+        self.assertNotIn("Side-Pläne", ydb.export_deck_markdown(self.db, other))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -241,6 +241,16 @@ class CardRepository:
         finally:
             conn.close()
 
+    def card_count(self) -> int:
+        """Anzahl Karten in den Kartendaten (Statusleiste)."""
+        if not self.exists():
+            return 0
+        conn = ydb._connect(self.db_path)
+        try:
+            return conn.execute("SELECT COUNT(*) FROM cards").fetchone()[0]
+        finally:
+            conn.close()
+
     def owned_count(self, card_id: int) -> int:
         conn = ydb._connect(self.db_path)
         try:

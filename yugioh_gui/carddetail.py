@@ -31,6 +31,7 @@ from .labels import (
 from .repository import CardRepository
 from .rulebook_text import section_title
 from .theme import WORDING_COLORS
+from .widgets import section_label
 
 
 # ---------------------------------------------------------------------------
@@ -145,7 +146,7 @@ def edit_card_translation(repo: "CardRepository", card_id: int, parent) -> bool:
     name_edit.setPlaceholderText(card["name_de"] or card["name"])
     form.addRow("Name (DE)", name_edit)
     v.addLayout(form)
-    v.addWidget(QLabel("Kartentext (DE):"))
+    v.addWidget(section_label("Kartentext (DE)"))
     desc_edit = QTextEdit()
     desc_edit.setPlainText((own["desc_de"] if own else None) or "")
     desc_edit.setPlaceholderText(card["desc_de"] or card["description"] or "")
@@ -255,7 +256,7 @@ class _RulingEditDialog(QDialog):
         self.setWindowTitle("Ruling bearbeiten" if text else "Neues Ruling")
         self.resize(460, 320)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Ruling:"))
+        lay.addWidget(section_label("Ruling"))
         self.text_edit = QTextEdit()
         self.text_edit.setPlainText(text)
         self.text_edit.setPlaceholderText(

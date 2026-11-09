@@ -287,6 +287,51 @@ class SampleHandTests(CardIdsTestCase):
                 self.assertLessEqual(sum(c["card_id"] == cid for c in hand), copies[cid])
 
 
+class OpeningSimulationTests(CardIdsTestCase):
+    def test_simulation_matches_exact_and_is_deterministic(self):
+        deck = self.own_deck()
+        mains = [c["card_id"] for c in ydb.deck_main_cards(self.db, deck)]
+        handtrap = mains[5]
+        self.seed_combo("Linie A", {mains[0]: "starter", mains[1]: "starter",
+                                    handtrap: "handtrap"})
+        self.seed_combo("Linie B", {mains[1]: "starter", mains[2]: "starter"})
+        self.seed_combo("Ohne Starter", {mains[3]: "extender"})
+        res = ydb.simulate_opening_hands(self.db, deck, 5, n=4000, rng=random.Random(7))
+        again = ydb.simulate_opening_hands(self.db, deck, 5, n=4000, rng=random.Random(7))
+        self.assertEqual(res, again)
+        self.assertEqual(res["deck_size"], ydb.deck_counts(self.db, deck)["main"])
+        copies = {c["card_id"]: c["copies"] for c in ydb.deck_main_cards(self.db, deck)}
+        exact = ydb.hypergeom_at_least(res["deck_size"], sum(copies[c] for c in mains[:3]), 5)
+        self.assertAlmostEqual(res["exact_any_line"], exact)
+        self.assertAlmostEqual(res["p_any_line"], exact, delta=0.03)
+        self.assertAlmostEqual(res["p_brick"], 1 - res["p_any_line"])
+        self.assertAlmostEqual(sum(res["lines_dist"].values()), 1.0)
+        self.assertAlmostEqual(res["lines_dist"][0], res["p_brick"])
+        self.assertLessEqual(res["p_line_and_handtrap"], res["p_any_line"])
+        self.assertEqual(res["lines_dist"][3], 0.0)               # nur zwei Linien
+        self.assertEqual([ln["name"] for ln in res["lines"]][:2].count("Linie A"), 1)
+        self.assertEqual({ln["name"] for ln in res["lines"]}, {"Linie A", "Linie B"})
+        line_p = ydb.deck_line_playability(self.db, deck, (5,))
+        for ln in res["lines"]:
+            self.assertAlmostEqual(ln["p"], line_p[ln["combo_id"]]["hands"][5], delta=0.03)
+        names = {c["card_id"]: c["name"] for c in ydb.deck_main_cards(self.db, deck)}
+        starter_names = {names[c] for c in mains[:3]}
+        self.assertTrue(res["brick_examples"])
+        for hand in res["brick_examples"]:
+            self.assertEqual(len(hand), 5)
+            self.assertFalse(starter_names & set(hand))
+
+    def test_degenerate_cases(self):
+        deck = self.own_deck()
+        res = ydb.simulate_opening_hands(self.db, deck, 5, n=200, rng=random.Random(1))
+        self.assertEqual(res["lines"], [])                         # keine Rollen
+        self.assertEqual(res["p_any_line"], 0.0)
+        self.assertEqual(res["p_brick"], 1.0)
+        empty = ydb.create_deck(self.db, "Leer")
+        res = ydb.simulate_opening_hands(self.db, empty, 5)
+        self.assertEqual((res["n"], res["deck_size"], res["exact_any_line"]), (0, 0, 0.0))
+
+
 class SynergyEdgeTests(CardIdsTestCase):
     def test_weights_count_shared_main_lines(self):
         a, b, c = self.main_ids(3)

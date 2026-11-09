@@ -19,7 +19,7 @@ from tests._support import HAS_QT, QtTestCase
 
 if HAS_QT:
     from PySide6.QtCore import QPoint, Qt
-    from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSpinBox
+    from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton, QSpinBox
 
     from yugioh_gui.collection import CollectionView
     from yugioh_gui.combos import ComboView
@@ -210,6 +210,185 @@ class DeckViewTests(_ViewTestCase):
         view.panels["main"].list.setCurrentRow(0)       # Kopfzeile: keine Karte
         view.adjust("main", +1)
         self.assertEqual(ydb.deck_counts(self.db, deck)["main"], 1)
+
+    def test_shared_card_bar_follows_active_zone(self):
+        a = self.main_ids(1)[0]
+        e = self.extra_ids(1)[0]
+        deck = ydb.create_deck(self.db, "AAA Leiste")
+        ydb.add_card_to_deck(self.db, deck, a, count=2)
+        ydb.add_card_to_deck(self.db, deck, e)
+        view = self._view(deck)
+        bar = (view.minus_btn, view.plus_btn, view.remove_btn, view.move_btn)
+        # Ohne Auswahl: Kartenknoepfe aus, keine Leisten mehr in den Zonen.
+        self.assertIsNone(view.selected_zone())
+        self.assertFalse(any(b.isEnabled() for b in bar))
+        for panel in view.panels.values():
+            self.assertEqual(panel.findChildren(QPushButton), [])
+        self.select(view.panels["main"].list, a)
+        self.assertEqual(view.selected_zone(), "main")
+        self.assertTrue(all(b.isEnabled() for b in bar))
+        # Auswahl im Extra Deck hebt die im Main Deck auf.
+        self.select(view.panels["extra"].list, e)
+        self.assertEqual(view.selected_zone(), "extra")
+        self.assertIsNone(view.panels["main"].selected_card_id())
+        view.plus_btn.click()                       # Extra-Karte: 3er-Regel o. Ae.
+        view.move_btn.click()                       # Extra -> Side
+        self.assertEqual(ydb.deck_counts(self.db, deck)["side"], 1)
+        # Kopfzeile ist keine Karte; Side-Karte anwaehlen -> "→ Deck".
+        self.select(view.panels["side"].list, e)
+        self.assertEqual(view.move_btn.text(), "\u2192 Deck")
+        view.move_btn.click()
+        self.assertEqual(ydb.deck_counts(self.db, deck)["side"], 0)
+        self.select(view.panels["main"].list, a)
+        self.assertEqual(view.move_btn.text(), "\u2192 Side")
+        view.minus_btn.click()
+        self.assertEqual(view.selected_zone(), "main")        # Auswahl bleibt
+        view.remove_btn.click()
+        self.assertEqual(ydb.deck_counts(self.db, deck)["main"], 0)
+        self.assertIsNone(view.selected_zone())               # Karte ist weg
+        self.assertFalse(view.remove_btn.isEnabled())
+
+    def test_add_button_sorts_into_main_or_extra(self):
+        e = self.extra_ids(1)[0]
+        deck = ydb.create_deck(self.db, "AAA Auto")
+        view = self._view(deck)
+
+        def pick(dlg):
+            dlg.search_box.setText(self.display_name(e))
+            self.select(dlg.list, e)
+            return QDialog.DialogCode.Accepted
+        self.ui.dialogs["CardSearchDialog"] = pick
+        add = [b for b in view.findChildren(QPushButton) if b.text() == "+ Karte hinzufügen"]
+        self.assertEqual(len(add), 1)
+        add[0].click()
+        self.assertEqual(ydb.deck_counts(self.db, deck), {"main": 0, "extra": 1, "side": 0})
+
+    def test_empty_side_deck_is_narrow_and_delete_key_removes(self):
+        a = self.main_ids(1)[0]
+        deck = ydb.create_deck(self.db, "AAA Schmal")
+        ydb.add_card_to_deck(self.db, deck, a)
+        view = self._view(deck)
+        side = view.panels["side"]
+        self.assertEqual(view._zones_layout.stretch(view._zones_layout.indexOf(side)), 1)
+        self.select(view.panels["main"].list, a)
+        view.move_btn.click()
+        self.assertEqual(view._zones_layout.stretch(view._zones_layout.indexOf(side)), 2)
+        # Entf auf der Side-Liste entfernt die gewaehlte Karte.
+        self.select(side.list, a)
+        self.assertEqual(side.delete_shortcut.context(), Qt.ShortcutContext.WidgetShortcut)
+        side.delete_shortcut.activated.emit()
+        self.assertEqual(ydb.deck_counts(self.db, deck)["side"], 0)
+
+    def test_deck_menus(self):
+        view = self._view()
+        menus = {btn.text(): [a.text() for a in btn.menu().actions() if a.text()]
+                 for btn in (view.deck_menu_btn, view.tools_menu_btn)}
+        self.assertEqual(menus, {
+            "Deck ▾": ["Umbenennen…", "Kopieren…", "Importieren…", "Exportieren…",
+                       "Deck löschen…"],
+            "Werkzeuge ▾": ["Korpus…", "Vergleich…", "Einkaufsliste…"],
+        })
+
+    def test_rename_and_copy_deck(self):
+        deck = ydb.create_deck(self.db, "AAA Alt")
+        view = self._view(deck)
+        self.ui.texts.append(("AAA Neu", True))
+        view._rename_deck()
+        self.assertEqual((view.deck_id, view.deck_cb.currentText()), (deck, "AAA Neu"))
+        self.ui.texts.append(("", False))                 # Abbruch: nichts passiert
+        view._copy_deck()
+        n_decks = len(ydb.list_decks(self.db))
+        cid = self.main_ids(1)[0]
+        ydb.add_card_to_deck(self.db, deck, cid, count=2)
+        self.ui.texts.append(("AAA Kopie", True))
+        view._copy_deck()
+        self.assertEqual(len(ydb.list_decks(self.db)), n_decks + 1)
+        self.assertNotEqual(view.deck_id, deck)
+        self.assertEqual(view.deck_cb.currentText(), "AAA Kopie")
+        self.assertEqual(ydb.deck_counts(self.db, view.deck_id)["main"], 2)
+
+    def test_notes_save_automatically_per_deck(self):
+        a = ydb.create_deck(self.db, "AAA Eins")
+        b = ydb.create_deck(self.db, "AAA Zwei")
+        view = self._view(a)
+        view.notes_edit.setPlainText("Notiz für Eins")
+        self.assertTrue(view._notes_timer.isActive())
+        view.select_deck(b)                      # Deckwechsel schreibt sofort
+        self.assertEqual(ydb.deck_notes(self.db, a), "Notiz für Eins")
+        self.assertEqual(view.notes_edit.toPlainText(), "")
+        view.notes_edit.setPlainText("Zwei")
+        view.flush_pending()
+        self.assertEqual(ydb.deck_notes(self.db, b), "Zwei")
+        self.assertEqual(ydb.deck_notes(self.db, a), "Notiz für Eins")
+        view.select_deck(a)
+        self.assertEqual(view.notes_edit.toPlainText(), "Notiz für Eins")
+        view.refresh()                           # Refresh ohne Aenderung schreibt nichts
+        self.assertFalse(view._notes_dirty)
+
+    def test_side_plan_dialog_saves_and_lists_warnings(self):
+        deck = ydb.create_deck(self.db, "AAA Side")
+        main, side = self.main_ids(2)
+        ydb.add_card_to_deck(self.db, deck, main, count=3)
+        ydb.add_card_to_deck(self.db, deck, side, zone="side", count=2)
+        view = self._view(deck)
+        self.assertIn("Noch keine Side-Pläne", view.plan_list.hint())
+        self.assertFalse(view.plan_edit_btn.isEnabled())
+        seen = {}
+
+        def fill(dlg):
+            dlg.name_edit.setText("Gegen X")
+            dlg.spin_for("in", side).setValue(2)
+            dlg.spin_for("out", main).setValue(1)
+            seen["summary"] = dlg.summary.text()
+            self.assertIsNone(dlg.spin_for("in", main))          # nur Side-Karten
+            self.assertEqual(dlg.spin_for("out", main).maximum(), 3)
+            dlg._save()
+            return QDialog.DialogCode.Accepted
+        self.ui.dialogs["SidePlanDialog"] = fill
+        view.plan_new_btn.click()
+        self.assertIn("Rein 2 · Raus 1", seen["summary"])
+        self.assertIn("Rein 2 ≠ Raus 1", seen["summary"])
+        plans = ydb.list_side_plans(self.db, deck)
+        self.assertEqual([(p["name"], p["n_in"], p["n_out"]) for p in plans],
+                         [("Gegen X", 2, 1)])
+        item = view.plan_list.item(0)
+        self.assertTrue(item.text().startswith("⚠ Gegen X  ·  +2 / −1"))
+        self.assertIn("Rein 2 ≠ Raus 1", item.toolTip())
+        self.assertEqual(view.plan_list.currentItem(), item)       # neu = gewaehlt
+
+        def balance(dlg):
+            self.assertEqual(dlg.name_edit.text(), "Gegen X")
+            self.assertEqual(dlg.spin_for("in", side).value(), 2)
+            dlg.spin_for("out", main).setValue(2)
+            self.assertNotIn("≠", dlg.summary.text())          # rein = raus
+            self.assertIn("Main nach dem Siden: 3 (40-60)", dlg.summary.text())
+            dlg._save()
+            return QDialog.DialogCode.Accepted
+        self.ui.dialogs["SidePlanDialog"] = balance
+        view.plan_edit_btn.click()
+        self.assertEqual(view.plan_list.item(0).text(), "⚠ Gegen X  ·  +2 / −2")
+        self.ui.question = QMessageBox.StandardButton.Yes
+        view.plan_del_btn.click()
+        self.assertEqual(ydb.list_side_plans(self.db, deck), [])
+        self.assertIn("Side-Plan „Gegen X“ löschen?", self.ui.last_text())
+
+    def test_starthand_statistics_dialog(self):
+        deck = self.own_deck()
+        mains = [c["card_id"] for c in ydb.deck_main_cards(self.db, deck)]
+        view = self._view(deck)
+        seen = {}
+
+        def read(dlg):
+            seen["summary"] = dlg.summary.text()
+            seen["rows"] = dlg.lines_table.rowCount()
+            return QDialog.DialogCode.Accepted
+        self.ui.dialogs["StarthandStatsDialog"] = read
+        view.sim_stats_btn.click()
+        self.assertIn("Stufe im Kombos-Tab Bausteine", seen["summary"])   # ohne Rollen
+        self.seed_combo("Linie", {mains[0]: "starter", mains[1]: "starter"})
+        view.sim_stats_btn.click()
+        self.assertIn("Mindestens eine Linie startbar", seen["summary"])
+        self.assertEqual(seen["rows"], 1)
 
     def test_add_card_from_outside(self):
         cid, other = self.main_ids(2)
@@ -637,7 +816,10 @@ class CollectionViewTests(_ViewTestCase):
         view._remove_selected()
         self.assertEqual(self.count("collection", "card_id = ?", (cid,)), 2)
         self.ui.question = QMessageBox.StandardButton.Yes
-        view._remove_selected()
+        # Entf auf der Tabelle (nur dort, nicht im Mengen-Editor) = Entfernen.
+        self.assertEqual(view.delete_shortcut.context(), Qt.ShortcutContext.WidgetShortcut)
+        view.delete_shortcut.activated.emit()
+        self.assertEqual(self.ui.messages[-1][1], "Karte entfernen")
         self.assertIn("3 Exemplar(e)", self.ui.last_text())
         self.assertEqual(self.count("collection", "card_id = ?", (cid,)), 0)
         self.assertEqual(len(self._data_rows(view)), before - 1)
@@ -754,7 +936,9 @@ class ComboViewTests(_ViewTestCase):
         self.select(view.pieces, owned)
         view._adjust_piece(-2)                                   # auf 0 -> entfernt
         self.select(view.pieces, boss)
-        view._remove_piece()
+        self.assertEqual(view.piece_delete_shortcut.context(),
+                         Qt.ShortcutContext.WidgetShortcut)
+        view.piece_delete_shortcut.activated.emit()             # Entf = Entfernen
         self.assertEqual(ydb.combo_cards(self.db, combo), [])
         self.assertEqual(view.coll_status.text(), "Noch keine Bausteine festgelegt.")
         # Boss bleibt gespeichert und bleibt waehlbar, auch ohne Baustein.

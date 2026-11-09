@@ -122,6 +122,11 @@ class DocView(QWidget):
         item = self.index.currentItem()
         return item.data(Qt.ItemDataRole.UserRole) if item else None
 
+    def focus_search(self) -> None:
+        """Strg+F: ins Suchfeld dieses Tabs springen (Text markiert)."""
+        self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.search.selectAll()
+
     def show_section(self, key: str) -> bool:
         """Kapitel anzeigen (Suche wird dafuer geleert). False = unbekannt."""
         for row, (k, _title, _md) in enumerate(self._sections):

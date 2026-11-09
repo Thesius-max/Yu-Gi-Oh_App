@@ -24,7 +24,10 @@ from .combos import (
     COMBO_ROLES, ROLE_LABEL, combo_cards, combo_coverage, combo_steps,
     combo_variants, combos_for_deck, deck_role_summary, get_combo,
 )
-from .decks import deck_cards, shopping_list
+from .decks import (
+    deck_cards, deck_notes, list_side_plans, shopping_list, side_plan_cards,
+    side_plan_check,
+)
 from .rulings import list_card_rulings
 from .schema import _conn
 
@@ -457,6 +460,74 @@ def _deck_role_map(db_path: str, deck_id: int) -> dict[int, list[str]]:
 _DECK_ZONES = (("main", "Main Deck"), ("extra", "Extra Deck"), ("side", "Side Deck"))
 
 
+def _side_plan_summaries(db_path: str, deck_id: int) -> list[dict]:
+    """Side-Plaene fuer den Export: [{'name', 'notes', 'n_in', 'n_out',
+    'ins': 'nx A, ...', 'outs': ..., 'warnings': [...]}]."""
+    plans = list_side_plans(db_path, deck_id)
+    ids = set()
+    cards_by_plan = {}
+    for plan in plans:
+        cards = side_plan_cards(db_path, plan["plan_id"])
+        cards_by_plan[plan["plan_id"]] = cards
+        ids |= set(cards["in"]) | set(cards["out"])
+    details = _card_details(db_path, sorted(ids))
+
+    def listing(cards: dict[int, int]) -> str:
+        names = sorted(
+            (details[c]["name"] if c in details else str(c), n)
+            for c, n in cards.items())
+        return ", ".join(f"{n}x {name}" for name, n in names) or "—"
+
+    return [{
+        "name": plan["name"], "notes": plan["notes"] or "",
+        "n_in": plan["n_in"], "n_out": plan["n_out"],
+        "ins": listing(cards_by_plan[plan["plan_id"]]["in"]),
+        "outs": listing(cards_by_plan[plan["plan_id"]]["out"]),
+        "warnings": side_plan_check(db_path, plan["plan_id"]),
+    } for plan in plans]
+
+
+def _deck_notes_text(db_path: str, deck_id: int) -> list[str]:
+    """Abschnitte 'Notizen' und 'Side-Plaene' fuer den Text-Export (leer,
+    wenn es beides nicht gibt)."""
+    out: list[str] = []
+    notes = deck_notes(db_path, deck_id)
+    if notes:
+        out += ["", "== Notizen ==", "", notes]
+    plans = _side_plan_summaries(db_path, deck_id)
+    if plans:
+        out += ["", "== Side-Pläne ==", ""]
+        for plan in plans:
+            out.append(f"{plan['name']} (+{plan['n_in']} / −{plan['n_out']})")
+            out.append(f"  rein: {plan['ins']}")
+            out.append(f"  raus: {plan['outs']}")
+            if plan["notes"]:
+                out.append("  " + _indent(plan["notes"], "  "))
+            out += [f"  ⚠ {w}" for w in plan["warnings"]]
+            out.append("")
+        out.pop()
+    return out
+
+
+def _deck_notes_markdown(db_path: str, deck_id: int) -> list[str]:
+    out: list[str] = []
+    notes = deck_notes(db_path, deck_id)
+    if notes:
+        out += ["", "## Notizen", "", notes]
+    plans = _side_plan_summaries(db_path, deck_id)
+    if plans:
+        out += ["", "## Side-Pläne"]
+        for plan in plans:
+            out += ["", f"### {_md_inline(plan['name'])} "
+                        f"(+{plan['n_in']} / −{plan['n_out']})", "",
+                    f"- **Rein:** {_md_inline(plan['ins'])}",
+                    f"- **Raus:** {_md_inline(plan['outs'])}"]
+            out += [f"- ⚠ {_md_inline(w)}" for w in plan["warnings"]]
+            if plan["notes"]:
+                out += ["", plan["notes"]]
+    return out
+
+
 def export_deck_text(db_path: str, deck_id: int) -> str:
     """Deck vollstaendig als lesbarer Text (.txt/.pdf): je Zone jede Karte
     mit Menge, Typzeile, Archetyp, Kombo-Rolle, Effekttext und eigenen
@@ -479,6 +550,7 @@ def export_deck_text(db_path: str, deck_id: int) -> str:
                 role_map.get(r["card_id"]),
                 list_card_rulings(db_path, r["card_id"]),
             )
+    out += _deck_notes_text(db_path, deck_id)
     out += ["", "=" * 60, "Konsistenz & Kombo-Linien", "=" * 60, "",
             export_deck_combos_text(db_path, deck_id).rstrip("\n")]
     return "\n".join(out) + "\n"
@@ -538,6 +610,7 @@ def export_deck_markdown(db_path: str, deck_id: int) -> str:
     # Konsistenz + Kombo-Linien aus der bestehenden Funktion (eine Quelle der
     # Wahrheit); woertlich in einen Codeblock gesetzt, damit das Textlayout
     # (== Ueberschriften, '->'-Ketten) im Markdown erhalten bleibt.
+    lines += _deck_notes_markdown(db_path, deck_id)
     combo_text = export_deck_combos_text(db_path, deck_id).rstrip("\n")
     fence = _md_fence(combo_text)
     lines += ["", "## Konsistenz & Kombo-Linien", "", fence, combo_text, fence, ""]

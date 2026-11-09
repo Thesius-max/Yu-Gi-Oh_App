@@ -6,6 +6,7 @@ keine DB -- laeuft immer):
 - Module der Datenschicht importieren einbahnig, ohne Zyklen.
 - Views importieren einander nie (Querbezuege nur ueber Callbacks).
 - Eigenes SQL gibt es in der GUI nur in repository.py.
+- Farben (#rrggbb) stehen nur in theme.py (Tokens), nie in den Views.
 """
 
 from __future__ import annotations
@@ -76,7 +77,7 @@ class GuiLayerTests(unittest.TestCase):
         for leaf in ("theme", "labels", "tasks", "images", "exporting",
                      "repository", "notation", "carddetail", "_cardinst",
                      "_game", "_rules", "playtest_dialogs", "docview",
-                     "navigation", "rulebook_text", "widgets"):
+                     "navigation", "rulebook_text", "widgets", "icons"):
             _, relative = _imports(GUI_PKG / f"{leaf}.py")
             self.assertEqual(relative & (self.VIEWS | {"mainwindow", "app"}), set(), leaf)
 
@@ -98,6 +99,19 @@ class GuiLayerTests(unittest.TestCase):
                        if isinstance(n, ast.Constant) and isinstance(n.value, str)]
             sql = [s for s in strings if self.SQL.search(s)]
             self.assertEqual(sql, [], path.name)
+
+    HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}\b")
+
+    def test_colors_only_in_theme(self):
+        for path in GUI_PKG.glob("*.py"):
+            if path.name == "theme.py":
+                continue
+            strings = [n.value for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                       if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+            colors = [s for s in strings if self.HEX_COLOR.search(s)]
+            self.assertEqual(colors, [], path.name)
+        # Gegenprobe: das Muster trifft die Tokens im Theme.
+        self.assertTrue(self.HEX_COLOR.search((GUI_PKG / "theme.py").read_text(encoding="utf-8")))
 
     def test_repository_is_the_sql_boundary(self):
         # Gegenprobe: die Regel greift ueberhaupt (repository hat SQL).

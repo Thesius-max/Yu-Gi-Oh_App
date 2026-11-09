@@ -2,6 +2,7 @@
 
 Kartendetails, Wortlaut-Lesehilfe und Spielfeld-Protokoll verweisen auf
 Regelwerk-Kapitel; Regelwerk und Einkaufsliste oeffnen Karten-Details.
+Exporte melden kurze Bestaetigungen an die Statusleiste (show_status).
 Damit diese Stellen keine View importieren muessen (Regel: Views
 importieren einander nie), registriert MainWindow hier die Sprungziele.
 Gebundene Methoden werden schwach referenziert -- ein geschlossenes Fenster
@@ -55,3 +56,15 @@ def set_card_opener(fn: Optional[Callable[[int], None]]) -> None:
 def open_card(card_id: int) -> bool:
     """Details der Karte 'card_id' zeigen; False, wenn niemand da ist."""
     return card_id is not None and _call("card", int(card_id))
+
+
+def set_status_sink(fn: Optional[Callable[[str], None]]) -> None:
+    """Funktion setzen, die kurze Meldungen in der Statusleiste zeigt
+    (MainWindow) bzw. mit None entfernen."""
+    _register("status", fn)
+
+
+def show_status(text: str) -> bool:
+    """Kurze Bestaetigung ("Exportiert nach …") in die Statusleiste; ohne
+    Hauptfenster (Tests, einzelne Views) ein No-op (False)."""
+    return bool(text) and _call("status", str(text))

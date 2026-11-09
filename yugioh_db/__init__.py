@@ -18,6 +18,7 @@ der Module (Importe strikt einbahnig, keine Zyklen):
     combos  -- Kombo-Bibliothek (Bausteine, Rollen, Abdeckung)
     analysis -- Konsistenz-Mathematik, Synergie-Graph, Vorschlaege
     exports -- Text-/Markdown-Exporte
+    backup  -- Benutzerdaten sichern/wiederherstellen (ganze DB-Datei)
 """
 
 from .schema import *  # noqa: F401,F403
@@ -31,6 +32,7 @@ from .decks import *  # noqa: F401,F403
 from .combos import *  # noqa: F401,F403
 from .analysis import *  # noqa: F401,F403
 from .exports import *  # noqa: F401,F403
+from .backup import *  # noqa: F401,F403
 # Von der GUI genutzte Verbindungs-Helfer (Unterstrich-Namen deckt der
 # Stern-Import nicht ab).
 from .schema import _conn, _connect  # noqa: F401

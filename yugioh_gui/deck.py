@@ -1,29 +1,36 @@
-"""Deck-Tab: drei Zonen-Panels plus Kombo-Hilfe (vier Reiter).
+"""Deck-Tab: drei Zonen-Panels plus Kombo-Hilfe (sechs Reiter).
 
 ZonePanel (Main/Extra/Side mit Bestands-Warnung '⚠ fehlt n') und
-DeckView: Deck-Auswahl, .ydk-Import/-Export, Korpus/Diff, dazu die
-Kombo-Hilfe mit Kombos/Fahrplan/Vorschlaegen/Starthand-Simulator.
-Wirkt nach aussen nur ueber Callbacks (open_combo/open_card).
+DeckView: Deck-Auswahl mit den Menues "Deck" (Umbenennen, Kopieren,
+.ydk-Import/-Export, Loeschen) und "Werkzeuge" (Korpus, Vergleich,
+Einkaufsliste), EINE Knopfleiste unter den Zonen fuer die gewaehlte Karte
+(aktive Zone = zuletzt angewaehlte), dazu die Kombo-Hilfe mit Kombos/
+Fahrplan/Vorschlaegen/Starthand/Hebel/Notizen (Deck-Notizen mit
+Auto-Speichern + Side-Plaene). Wirkt nach aussen nur ueber Callbacks
+(open_combo/open_card).
 """
 
 from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout, QInputDialog,
-    QLabel, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
-    QSplitter, QTabWidget, QVBoxLayout, QWidget
+    QComboBox, QDialog, QFileDialog, QFrame, QGroupBox, QHBoxLayout,
+    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTabWidget,
+    QVBoxLayout, QWidget
 )
 
 import yugioh_db as ydb
 
+from . import navigation
 from .carddetail import CardDetailDialog, CardSearchDialog
-from .widgets import EmptyHintList
+from .widgets import EmptyHintList, menu_button, section_label
 from .deck_dialogs import (
     ComboFromDeckDialog, DeckCorpusDiffDialog, ReferenceDeckDialog,
-    ShoppingListDialog,
+    ShoppingListDialog, SidePlanDialog, StarthandStatsDialog,
 )
 from .exporting import (
     resolve_export_path, write_csv_file, write_text_file, write_text_pdf
@@ -47,14 +54,15 @@ _ZONE_HINTS = {
     "main": "Noch keine Karten — „+ Karte hinzufügen“ sucht und legt sie ab.",
     "extra": "Noch keine Karten — Fusion, Synchro, Xyz und Link landen "
              "automatisch hier.",
-    "side": "Leer — Karten fürs Side Deck mit „+ Karte hinzufügen“ oder "
-            "„→ Side“ aus Main/Extra.",
+    "side": "Leer — Karten fürs Side Deck mit „+ Side…“ oder „→ Side“ "
+            "aus Main/Extra.",
 }
 _NO_DECK_HINT = "Kein Deck gewählt — oben „Neues Deck“ oder ein Deck auswählen."
 
 
 class ZonePanel(QGroupBox):
-    """Eine Deck-Zone: Liste der Karten plus Steuerleiste."""
+    """Eine Deck-Zone: Liste der Karten. Die Knoepfe fuer die gewaehlte
+    Karte liegen einmal unter allen Zonen (DeckView)."""
 
     def __init__(self, zone: str, owner: "DeckView"):
         super().__init__(ZONE_LABELS[zone])
@@ -70,29 +78,14 @@ class ZonePanel(QGroupBox):
         # Doppelklick auf eine Karte -> read-only Detail-Pop-up (geteilt ueber
         # die DeckView, analog zum Sammlung-Tab).
         self.list.itemDoubleClicked.connect(self._on_double_click)
-
-        add_btn = QPushButton("+ Karte hinzuf\u00fcgen")
-        add_btn.clicked.connect(lambda: owner.add_card_dialog(self.zone))
-        v.addWidget(add_btn)
-
-        bar = QHBoxLayout()
-        minus = QPushButton("\u22121")
-        plus = QPushButton("+1")
-        remove = QPushButton("Entfernen")
-        minus.clicked.connect(lambda: owner.adjust(self.zone, -1))
-        plus.clicked.connect(lambda: owner.adjust(self.zone, +1))
-        remove.clicked.connect(lambda: owner.remove(self.zone))
-        bar.addWidget(minus)
-        bar.addWidget(plus)
-        bar.addWidget(remove)
-        if zone == "side":
-            move = QPushButton("\u2192 Deck")
-            move.clicked.connect(owner.move_from_side)
-        else:
-            move = QPushButton("\u2192 Side")
-            move.clicked.connect(lambda: owner.move(self.zone, "side"))
-        bar.addWidget(move)
-        v.addLayout(bar)
+        # Auswahl meldet die aktive Zone an die gemeinsame Knopfleiste.
+        self.list.currentItemChanged.connect(
+            lambda cur, _prev: owner._on_zone_current(self.zone, cur))
+        # Entf entfernt die gewaehlte Karte (nur mit Fokus auf der Liste).
+        delete = QShortcut(QKeySequence(QKeySequence.StandardKey.Delete), self.list)
+        delete.setContext(Qt.ShortcutContext.WidgetShortcut)
+        delete.activated.connect(lambda: owner.remove(self.zone))
+        self.delete_shortcut = delete
 
     def selected_card_id(self):
         item = self.list.currentItem()
@@ -118,6 +111,8 @@ class ZonePanel(QGroupBox):
         # Auswahl ueber den Neuaufbau retten -- sonst muss man die Karte nach
         # jedem +1/-1 neu anklicken.
         keep = self.selected_card_id()
+        # Neuaufbau ohne Auswahl-Signale: die aktive Zone bleibt, wie sie war.
+        self.list.blockSignals(True)
         self.list.clear()
         self._shortages = shortages or {}
         total = sum(r["quantity"] for r in rows)
@@ -144,6 +139,7 @@ class ZonePanel(QGroupBox):
                 if self.list.item(i).data(Qt.ItemDataRole.UserRole) == keep:
                     self.list.setCurrentRow(i)
                     break
+        self.list.blockSignals(False)
         return total
 
     def _add_card_item(self, r) -> None:
@@ -190,42 +186,43 @@ class DeckView(QWidget):
         self.deck_cb.currentIndexChanged.connect(self._on_deck_selected)
         new_btn = QPushButton("Neues Deck")
         new_btn.clicked.connect(self._new_deck)
-        del_btn = QPushButton("Deck löschen")
-        del_btn.clicked.connect(self._delete_deck)
-        import_btn = QPushButton("Importieren…")
-        import_btn.clicked.connect(self._import_deck)
-        export_btn = QPushButton("Exportieren…")
-        export_btn.clicked.connect(self._export_deck)
-        corpus_btn = QPushButton("Korpus…")
-        corpus_btn.setToolTip(
-            "Referenz-Decks (Meta-Listen) als Datenbasis für "
-            "Kartenvorschläge verwalten"
-        )
-        corpus_btn.clicked.connect(self._open_corpus)
-        diff_btn = QPushButton("Vergleich…")
-        diff_btn.setToolTip(
-            "Aktuelles Deck mit einer Korpus-/Meta-Liste vergleichen "
-            "(was fehlt dir, was hast du extra)"
-        )
-        diff_btn.clicked.connect(self._open_corpus_diff)
-        shop_btn = QPushButton("Einkaufsliste…")
-        shop_btn.setToolTip(
-            "Fehlende Karten über alle eigenen Decks zusammen (mit Export)")
-        shop_btn.clicked.connect(self._open_shopping_list)
+        # Seltener Gebrauchtes in zwei Menue-Knoepfen statt sieben Knoepfen.
+        self.deck_menu_btn = menu_button("Deck ▾", (
+            ("Umbenennen…", self._rename_deck, ""),
+            ("Kopieren…", self._copy_deck,
+             "Kopie mit allen Karten, Notizen und Side-Plänen anlegen "
+             "(z. B. zum Ausprobieren einer Variante)"),
+            None,
+            ("Importieren…", self._import_deck, "Deck aus einer .ydk-Datei anlegen"),
+            ("Exportieren…", self._export_deck,
+             "Als .ydk, Text, PDF, Markdown oder CSV speichern"),
+            None,
+            ("Deck löschen…", self._delete_deck, ""),
+        ))
+        self.tools_menu_btn = menu_button("Werkzeuge ▾", (
+            ("Korpus…", self._open_corpus,
+             "Referenz-Decks (Meta-Listen) als Datenbasis für "
+             "Kartenvorschläge verwalten"),
+            ("Vergleich…", self._open_corpus_diff,
+             "Aktuelles Deck mit einer Korpus-/Meta-Liste vergleichen "
+             "(was fehlt dir, was hast du extra)"),
+            ("Einkaufsliste…", self._open_shopping_list,
+             "Fehlende Karten über alle eigenen Decks zusammen (mit Export)"),
+        ))
         top.addWidget(QLabel("Deck:"))
         top.addWidget(self.deck_cb, stretch=1)
         top.addWidget(new_btn)
-        top.addWidget(del_btn)
-        top.addWidget(import_btn)
-        top.addWidget(export_btn)
-        top.addWidget(corpus_btn)
-        top.addWidget(diff_btn)
-        top.addWidget(shop_btn)
+        top.addWidget(self.deck_menu_btn)
+        top.addWidget(self.tools_menu_btn)
         layout.addLayout(top)
 
         zones_widget = QWidget()
-        zones = QHBoxLayout(zones_widget)
-        zones.setContentsMargins(0, 0, 0, 0)
+        zones_v = QVBoxLayout(zones_widget)
+        zones_v.setContentsMargins(0, 0, 0, 0)
+        zones = QHBoxLayout()
+        self._zones_layout = zones
+        # Zone, deren Karte gerade gewaehlt ist (Ziel der Knopfleiste).
+        self._active_zone: str | None = None
         self.panels = {
             "main": ZonePanel("main", self),
             "extra": ZonePanel("extra", self),
@@ -234,6 +231,42 @@ class DeckView(QWidget):
         zones.addWidget(self.panels["main"], stretch=3)
         zones.addWidget(self.panels["extra"], stretch=2)
         zones.addWidget(self.panels["side"], stretch=2)
+        zones_v.addLayout(zones, stretch=1)
+
+        # Eine Knopfleiste fuer alle Zonen: Hinzufuegen links, Aktionen fuer
+        # die gewaehlte Karte rechts (wirken auf die aktive Zone).
+        bar = QHBoxLayout()
+        add_btn = QPushButton("+ Karte hinzufügen")
+        add_btn.setToolTip("Karte suchen und ins Deck legen — Main oder Extra "
+                           "Deck ergibt sich aus der Kartenart")
+        add_btn.clicked.connect(lambda: self.add_card_dialog(None))
+        side_btn = QPushButton("+ Side…")
+        side_btn.setToolTip("Karte suchen und ins Side Deck legen")
+        side_btn.clicked.connect(lambda: self.add_card_dialog("side"))
+        bar.addWidget(add_btn)
+        bar.addWidget(side_btn)
+        sep = QFrame()
+        sep.setObjectName("BarSeparator")
+        sep.setFixedWidth(1)
+        bar.addSpacing(4)
+        bar.addWidget(sep)
+        bar.addSpacing(4)
+        self.minus_btn = QPushButton("\u22121")
+        self.minus_btn.setToolTip("Eine Kopie weniger")
+        self.minus_btn.clicked.connect(lambda: self._on_card_action("minus"))
+        self.plus_btn = QPushButton("+1")
+        self.plus_btn.setToolTip("Eine Kopie mehr (höchstens 3 je Karte)")
+        self.plus_btn.clicked.connect(lambda: self._on_card_action("plus"))
+        self.remove_btn = QPushButton("Entfernen")
+        self.remove_btn.setToolTip("Karte aus dieser Zone entfernen (Entf)")
+        self.remove_btn.clicked.connect(lambda: self._on_card_action("remove"))
+        self.move_btn = QPushButton("\u2192 Side")
+        self.move_btn.clicked.connect(lambda: self._on_card_action("move"))
+        for b in (self.minus_btn, self.plus_btn, self.remove_btn, self.move_btn):
+            bar.addWidget(b)
+        bar.addStretch()
+        zones_v.addLayout(bar)
+        self._update_card_buttons()
 
         combo_box = QGroupBox("Kombo-Hilfe")
         cv = QVBoxLayout(combo_box)
@@ -242,15 +275,15 @@ class DeckView(QWidget):
 
         kombos_tab = QWidget()
         kv = QVBoxLayout(kombos_tab)
-        kv.addWidget(QLabel("Kombos nach Abdeckung:"))
+        kv.addWidget(section_label("Kombos nach Abdeckung"))
         self.combo_list = EmptyHintList()
         self.combo_list.currentItemChanged.connect(self._on_combo_selected)
         kv.addWidget(self.combo_list, stretch=1)
-        kv.addWidget(QLabel("Bausteine (vorhanden / benötigt):"))
+        kv.addWidget(section_label("Bausteine", "vorhanden / benötigt"))
         self.combo_pieces = EmptyHintList("Wähle oben eine Kombo — hier "
                                           "stehen ihre Bausteine.")
         kv.addWidget(self.combo_pieces, stretch=1)
-        kv.addWidget(QLabel("Schritte:"))
+        kv.addWidget(section_label("Schritte"))
         self.combo_steps = EmptyHintList("Die Schritte der gewählten Kombo "
                                          "erscheinen hier.")
         self.combo_steps.setWordWrap(True)
@@ -268,10 +301,10 @@ class DeckView(QWidget):
         self.consistency = QLabel("")
         self.consistency.setWordWrap(True)
         pv.addWidget(self.consistency)
-        pv.addWidget(QLabel("Rollen im Deck (Main + Extra):"))
+        pv.addWidget(section_label("Rollen im Deck", "Main + Extra"))
         self.role_summary = QListWidget()
         pv.addWidget(self.role_summary, stretch=1)
-        pv.addWidget(QLabel("Linien zum Boss (Doppelklick öffnet die Kombo):"))
+        pv.addWidget(section_label("Linien zum Boss", "Doppelklick öffnet die Kombo"))
         self.boss_lines = QListWidget()
         self.boss_lines.itemDoubleClicked.connect(self._open_line)
         pv.addWidget(self.boss_lines, stretch=1)
@@ -282,10 +315,8 @@ class DeckView(QWidget):
         self.gap_label = QLabel("")
         self.gap_label.setWordWrap(True)
         sv.addWidget(self.gap_label)
-        sv.addWidget(QLabel(
-            "Karten aus den Kombos, die im Deck fehlen "
-            "(Doppelklick zeigt die Karte):"
-        ))
+        sv.addWidget(section_label("Karten aus den Kombos, die im Deck fehlen",
+                                   "Doppelklick zeigt die Karte"))
         self.suggestion_list = QListWidget()
         self.suggestion_list.itemDoubleClicked.connect(self._open_suggestion)
         sv.addWidget(self.suggestion_list, stretch=1)
@@ -307,9 +338,8 @@ class DeckView(QWidget):
         mode_row.addWidget(self.sim_mode_cb)
         mode_row.addStretch()
         siv.addLayout(mode_row)
-        siv.addWidget(QLabel(
-            "Karten ankreuzen — Wahrscheinlichkeit in der Starthand:"
-        ))
+        siv.addWidget(section_label("Wahrscheinlichkeit in der Starthand",
+                                    "Karten ankreuzen"))
         self.sim_cards = QListWidget()
         self.sim_cards.itemChanged.connect(self._recompute_prob)
         siv.addWidget(self.sim_cards, stretch=1)
@@ -329,6 +359,12 @@ class DeckView(QWidget):
         self.sim_hand_cb.addItem("6 (Second)", 6)
         draw_row.addWidget(self.sim_hand_cb)
         draw_row.addStretch()
+        self.sim_stats_btn = QPushButton("Statistik…")
+        self.sim_stats_btn.setToolTip(
+            "10 000 Hände ziehen: wie oft ist mindestens eine Kombo-Linie "
+            "startbar, wie oft zwei, wie oft mit Handtrap?")
+        self.sim_stats_btn.clicked.connect(self._open_stats)
+        draw_row.addWidget(self.sim_stats_btn)
         siv.addLayout(draw_row)
         self.sim_hand = QListWidget()
         siv.addWidget(self.sim_hand, stretch=1)
@@ -350,6 +386,43 @@ class DeckView(QWidget):
         lv.addWidget(self.lever_detail)
         self.helper_tabs.addTab(lever_tab, "Hebel")
 
+        notes_tab = QWidget()
+        nv = QVBoxLayout(notes_tab)
+        nv.addWidget(section_label("Notizen", "speichert automatisch"))
+        self.notes_edit = QPlainTextEdit()
+        self.notes_edit.setPlaceholderText(
+            "Matchups, Ideen, was beim Testen auffiel …")
+        self.notes_edit.setMinimumHeight(48)
+        self.notes_edit.textChanged.connect(self._on_notes_edited)
+        nv.addWidget(self.notes_edit, stretch=1)
+        self._notes_timer = QTimer(self)
+        self._notes_timer.setSingleShot(True)
+        self._notes_timer.setInterval(600)
+        self._notes_timer.timeout.connect(self.flush_pending)
+        self._notes_deck_id: int | None = None   # Deck, zu dem der Text gehoert
+        self._notes_dirty = False
+        nv.addWidget(section_label("Side-Pläne", "je Matchup rein/raus"))
+        self.plan_list = EmptyHintList(
+            "Noch keine Side-Pläne — „Neu…“ legt fest, welche Side-Karten "
+            "gegen ein Deck rein- und welche Karten rausgehen.")
+        self.plan_list.setMinimumHeight(48)
+        self.plan_list.itemDoubleClicked.connect(lambda _it: self._edit_side_plan())
+        self.plan_list.currentItemChanged.connect(
+            lambda *_: self._update_plan_buttons())
+        nv.addWidget(self.plan_list, stretch=1)
+        plan_row = QHBoxLayout()
+        self.plan_new_btn = QPushButton("Neu…")
+        self.plan_new_btn.clicked.connect(self._new_side_plan)
+        self.plan_edit_btn = QPushButton("Bearbeiten…")
+        self.plan_edit_btn.clicked.connect(self._edit_side_plan)
+        self.plan_del_btn = QPushButton("Löschen")
+        self.plan_del_btn.clicked.connect(self._delete_side_plan)
+        for b in (self.plan_new_btn, self.plan_edit_btn, self.plan_del_btn):
+            plan_row.addWidget(b)
+        plan_row.addStretch()
+        nv.addLayout(plan_row)
+        self.helper_tabs.addTab(notes_tab, "Notizen")
+
         # Kombo-Linien als Datei weitergeben (z.B. an erfahrene Spieler).
         export_combos_btn = QPushButton("Kombo-Linien exportieren…")
         export_combos_btn.clicked.connect(self._export_combos)
@@ -358,7 +431,7 @@ class DeckView(QWidget):
         main_split = QSplitter(Qt.Orientation.Horizontal)
         main_split.addWidget(zones_widget)
         main_split.addWidget(combo_box)
-        main_split.setSizes([720, 320])
+        main_split.setSizes([680, 400])           # sechs Reiter passen nebeneinander
         layout.addWidget(main_split, stretch=1)
 
         self.status = QLabel("")
@@ -370,6 +443,7 @@ class DeckView(QWidget):
     # -- Deck-Auswahl / Verwaltung ------------------------------------------
 
     def _reload_decks(self) -> None:
+        self.flush_pending()
         self.deck_cb.blockSignals(True)
         self.deck_cb.clear()
         decks = ydb.list_decks(self.repo.db_path) if self.repo.exists() else []
@@ -381,7 +455,13 @@ class DeckView(QWidget):
             self.deck_cb.setCurrentIndex(0)
         self.refresh()
 
+    def reload_decks(self) -> None:
+        """Deckliste neu laden (z. B. nach dem Wiederherstellen einer
+        Sicherung); waehlt das erste Deck."""
+        self._reload_decks()
+
     def _on_deck_selected(self, _index: int) -> None:
+        self.flush_pending()
         self.deck_id = self.deck_cb.currentData()
         self.refresh()
 
@@ -401,6 +481,31 @@ class DeckView(QWidget):
             idx = self.deck_cb.findData(deck_id)
             if idx >= 0:
                 self.deck_cb.setCurrentIndex(idx)
+
+    def _rename_deck(self) -> None:
+        if self.deck_id is None:
+            return
+        name, ok = QInputDialog.getText(
+            self, "Deck umbenennen", "Neuer Name:", QLineEdit.EchoMode.Normal,
+            self.deck_cb.currentText())
+        if ok and name.strip():
+            deck_id = self.deck_id
+            ydb.rename_deck(self.repo.db_path, deck_id, name.strip())
+            self._reload_decks()
+            self.select_deck(deck_id)
+
+    def _copy_deck(self) -> None:
+        if self.deck_id is None:
+            return
+        name, ok = QInputDialog.getText(
+            self, "Deck kopieren", "Name der Kopie:", QLineEdit.EchoMode.Normal,
+            f"{self.deck_cb.currentText()} (Kopie)")
+        if ok and name.strip():
+            self.flush_pending()
+            new_id = ydb.duplicate_deck(self.repo.db_path, self.deck_id, name.strip())
+            self._reload_decks()
+            self.select_deck(new_id)
+            navigation.show_status(f"Deck kopiert: {name.strip()}")
 
     def _open_corpus(self) -> None:
         """Referenz-Decks (Korpus) verwalten -- eigener Dialog, damit sie
@@ -519,6 +624,7 @@ class DeckView(QWidget):
             QMessageBox.warning(self, "Export fehlgeschlagen", str(exc))
             return
         self.status.setText(f"Deck exportiert nach {path}")
+        navigation.show_status(f"Deck exportiert nach {path}")
 
     # -- Anzeige ------------------------------------------------------------
 
@@ -538,6 +644,9 @@ class DeckView(QWidget):
         if self.deck_id is None:
             for p in self.panels.values():
                 p.list.clear()
+            self._active_zone = None
+            self._update_card_buttons()
+            self._fit_side_zone(0)
             self.status.setText(
                 "Kein Deck ausgewählt. Lege über 'Neues Deck' eines an."
             )
@@ -547,6 +656,7 @@ class DeckView(QWidget):
             self._refresh_suggestions()
             self._refresh_simulator()
             self._refresh_leverage()
+            self._refresh_notes()
             return
         # Sammlung<->Deck-Abgleich: fehlende Kopien je Karte (andere Decks
         # binden Bestand). Nur Warnung, blockiert nichts.
@@ -558,6 +668,12 @@ class DeckView(QWidget):
             rows = ydb.deck_cards(self.repo.db_path, self.deck_id, zone)
             total = panel.populate(rows, shortages)
             panel.setTitle(f"{ZONE_LABELS[zone]}  ({total})")
+            if zone == "side":
+                self._fit_side_zone(total)
+        if (self._active_zone is not None
+                and self.panels[self._active_zone].selected_card_id() is None):
+            self._active_zone = None          # Karte ist weg (entfernt/verschoben)
+        self._update_card_buttons()
         checks = ydb.validate_deck(self.repo.db_path, self.deck_id)
         if shortages:
             copies = sum(shortages.values())
@@ -575,6 +691,104 @@ class DeckView(QWidget):
         self._refresh_suggestions()
         self._refresh_simulator()
         self._refresh_leverage()
+        self._refresh_notes()
+
+    # -- Notizen & Side-Plaene ------------------------------------------------
+
+    def _on_notes_edited(self) -> None:
+        if self._notes_deck_id is None:
+            return
+        self._notes_dirty = True
+        self._notes_timer.start()
+
+    def flush_pending(self) -> None:
+        """Ungespeicherte Deck-Notizen sofort schreiben (Deckwechsel,
+        Refresh, Fenster schliessen) -- immer ins Deck, zu dem sie gehoeren."""
+        self._notes_timer.stop()
+        if not self._notes_dirty or self._notes_deck_id is None:
+            return
+        self._notes_dirty = False
+        if self.repo.exists():
+            ydb.set_deck_notes(self.repo.db_path, self._notes_deck_id,
+                               self.notes_edit.toPlainText())
+
+    def _refresh_notes(self) -> None:
+        self.flush_pending()
+        has_deck = self.deck_id is not None and self.repo.exists()
+        text = ydb.deck_notes(self.repo.db_path, self.deck_id) if has_deck else ""
+        self._notes_deck_id = None               # Laden ist keine Eingabe
+        if self.notes_edit.toPlainText() != text:
+            self.notes_edit.setPlainText(text)    # sonst Cursor behalten
+        self._notes_deck_id = self.deck_id if has_deck else None
+        self.notes_edit.setEnabled(has_deck)
+        self.plan_new_btn.setEnabled(has_deck)
+        self._refresh_side_plans()
+
+    def _refresh_side_plans(self, select: int | None = None) -> None:
+        keep = select if select is not None else self._selected_plan_id()
+        self.plan_list.clear()
+        if self.deck_id is None or not self.repo.exists():
+            self._update_plan_buttons()
+            return
+        for plan in ydb.list_side_plans(self.repo.db_path, self.deck_id):
+            notes = ydb.side_plan_check(self.repo.db_path, plan["plan_id"])
+            mark = "⚠ " if notes else ""
+            item = QListWidgetItem(
+                f"{mark}{plan['name']}  ·  +{plan['n_in']} / −{plan['n_out']}")
+            item.setData(Qt.ItemDataRole.UserRole, plan["plan_id"])
+            item.setData(Qt.ItemDataRole.UserRole + 1, plan["name"])
+            tip = "\n".join(notes) if notes else "Stimmig (rein = raus)."
+            if plan["notes"]:
+                tip = plan["notes"] + "\n\n" + tip
+            item.setToolTip(tip)
+            self.plan_list.addItem(item)
+            if plan["plan_id"] == keep:
+                self.plan_list.setCurrentItem(item)
+        self._update_plan_buttons()
+
+    def _selected_plan_id(self) -> int | None:
+        item = self.plan_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+    def _update_plan_buttons(self) -> None:
+        on = self._selected_plan_id() is not None
+        self.plan_edit_btn.setEnabled(on)
+        self.plan_del_btn.setEnabled(on)
+
+    def _new_side_plan(self) -> None:
+        self._open_side_plan(None)
+
+    def _edit_side_plan(self) -> None:
+        plan_id = self._selected_plan_id()
+        if plan_id is not None:
+            self._open_side_plan(plan_id)
+
+    def _open_side_plan(self, plan_id: int | None) -> None:
+        if self.deck_id is None or not self.repo.exists():
+            return
+        dlg = SidePlanDialog(self.repo, self.deck_id, plan_id, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._refresh_side_plans(select=dlg.plan_id)
+        dlg.deleteLater()
+
+    def _delete_side_plan(self) -> None:
+        plan_id = self._selected_plan_id()
+        if plan_id is None:
+            return
+        name = self.plan_list.currentItem().data(Qt.ItemDataRole.UserRole + 1)
+        reply = QMessageBox.question(
+            self, "Side-Plan löschen", f"Side-Plan „{name}“ löschen?")
+        if reply == QMessageBox.StandardButton.Yes:
+            ydb.delete_side_plan(self.repo.db_path, plan_id)
+            self._refresh_side_plans()
+
+    def _open_stats(self) -> None:
+        if self.deck_id is None or not self.repo.exists():
+            return
+        dlg = StarthandStatsDialog(
+            self.repo, self.deck_id, self.sim_hand_cb.currentData(), self)
+        dlg.exec()
+        dlg.deleteLater()
 
     def _export_combos(self) -> None:
         """Kombo-Linien des Decks als .txt oder .pdf speichern."""
@@ -600,6 +814,7 @@ class DeckView(QWidget):
             QMessageBox.warning(self, "Export fehlgeschlagen", str(exc))
             return
         self.status.setText(f"Kombo-Linien exportiert nach {path}")
+        navigation.show_status(f"Kombo-Linien exportiert nach {path}")
 
     # -- Kombo-Hilfe --------------------------------------------------------
 
@@ -1079,6 +1294,60 @@ class DeckView(QWidget):
 
     # -- Aktionen aus den Zonen ---------------------------------------------
 
+    # -- Gemeinsame Knopfleiste ---------------------------------------------
+
+    def selected_zone(self) -> str | None:
+        """Zone mit der gewaehlten Karte (Ziel von −1/+1/Entfernen/Verschieben)."""
+        return self._active_zone
+
+    def _on_zone_current(self, zone: str, item) -> None:
+        """Karte in 'zone' angewaehlt: Auswahl der anderen Zonen aufheben,
+        damit die Knopfleiste eindeutig wirkt."""
+        has_card = (item is not None
+                    and item.data(Qt.ItemDataRole.UserRole) is not None)
+        if has_card:
+            self._active_zone = zone
+            for other, panel in self.panels.items():
+                if other != zone and panel.list.currentItem() is not None:
+                    panel.list.blockSignals(True)
+                    panel.list.setCurrentItem(None)
+                    panel.list.clearSelection()
+                    panel.list.blockSignals(False)
+        elif self._active_zone == zone:
+            self._active_zone = None
+        self._update_card_buttons()
+
+    def _update_card_buttons(self) -> None:
+        zone = self._active_zone
+        for b in (self.minus_btn, self.plus_btn, self.remove_btn, self.move_btn):
+            b.setEnabled(zone is not None)
+        if zone == "side":
+            self.move_btn.setText("\u2192 Deck")
+            self.move_btn.setToolTip("Zurück ins Main bzw. Extra Deck")
+        else:
+            self.move_btn.setText("\u2192 Side")
+            self.move_btn.setToolTip("Eine Kopie ins Side Deck verschieben")
+
+    def _on_card_action(self, action: str) -> None:
+        zone = self._active_zone
+        if zone is None:
+            return
+        if action == "minus":
+            self.adjust(zone, -1)
+        elif action == "plus":
+            self.adjust(zone, +1)
+        elif action == "remove":
+            self.remove(zone)
+        elif zone == "side":
+            self.move_from_side()
+        else:
+            self.move(zone, "side")
+
+    def _fit_side_zone(self, total: int) -> None:
+        """Leeres Side Deck schmal halten -- der Platz geht an Main/Extra."""
+        side = self.panels["side"]
+        self._zones_layout.setStretchFactor(side, 2 if total else 1)
+
     def adjust(self, zone: str, delta: int) -> None:
         cid = self.panels[zone].selected_card_id()
         if cid is None or self.deck_id is None:
@@ -1111,7 +1380,9 @@ class DeckView(QWidget):
         ydb.move_deck_card(self.repo.db_path, self.deck_id, cid, "side", natural)
         self.refresh()
 
-    def add_card_dialog(self, zone: str) -> None:
+    def add_card_dialog(self, zone: str | None) -> None:
+        """Karte suchen und hinzufuegen; zone=None ordnet Main/Extra nach der
+        Kartenart zu, "side" legt ins Side Deck."""
         if self.deck_id is None:
             return
         dlg = CardSearchDialog(self.repo, self)

@@ -1,22 +1,28 @@
-"""Hauptfenster: Tabs, Callback-Verdrahtung, Daten-Menue, Session.
+"""Hauptfenster: Tabs, Callback-Verdrahtung, Menues, Statusleiste, Session.
 
 Kompositionswurzel der App -- die Views kennen sich nicht, MainWindow
 setzt die Callbacks (Detail -> Deck/Kombo, Deck -> Kombo/Karte).
 Dazu der Suche-Tab (SearchView mit dem DetailPanel), das
-"Daten"-Menue (Update-Checks im Hintergrund) und der Sitzungs-/
-Fensterstatus via QSettings (nur mit restore_session=True).
+"Daten"-Menue (Update-Checks im Hintergrund, Benutzerdaten sichern/
+wiederherstellen), das "Ansicht"-Menue
+(Schriftgroesse), die Tastaturkuerzel (Strg+1..7, Strg+F, F1), die
+Statusleiste (Kartendaten-Stand + kurze Meldungen ueber
+navigation.show_status) und der Sitzungs-/Fensterstatus via QSettings
+(nur mit restore_session=True).
 """
 
 from __future__ import annotations
 
+import datetime
 import os
 import shutil
 import sys
 
-from PySide6.QtCore import QSettings, QThreadPool, QTimer, QUrl, Qt
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QSettings, QSize, QThreadPool, QTimer, QUrl, Qt
+from PySide6.QtGui import QActionGroup, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QMainWindow, QMessageBox, QProgressDialog, QTabWidget
+    QApplication, QFileDialog, QLabel, QMainWindow, QMessageBox,
+    QProgressDialog, QTabWidget
 )
 
 import yugioh_db as ydb
@@ -29,10 +35,14 @@ from .manual import HelpView
 from ._rules import MODES as R_MODES
 from .playtest import PlayTestView
 from .rulebook import RulebookView
-from . import navigation
+from . import navigation, theme
+from .icons import tab_icon
 from .repository import CardRepository
 from .search import SearchView
 from .tasks import DbTask, DbTaskSignals
+
+# Wie lange kurze Meldungen in der Statusleiste stehen bleiben (ms).
+STATUS_TIMEOUT_MS = 6000
 
 
 # ---------------------------------------------------------------------------
@@ -105,6 +115,8 @@ class MainWindow(QMainWindow):
         # Deck-Tab -> neue Kombo im Kombos-Tab oeffnen
         self.deck_view.open_combo_callback = self._open_combo
         self.playtest_view.open_combo_callback = self._open_combo
+        # Kombos-Tab -> Kombo im Spielfeld ueben (Begleiter)
+        self.combo_view.play_combo_callback = self.practice_combo
         # Deck-Tab (Vorschlaege) -> Karte im DetailPanel des Suche-Tabs
         self.deck_view.open_card_callback = self._show_card
 
@@ -116,7 +128,13 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.combo_view, "Kombos")
         self.rulebook_view = RulebookView()
         self.tabs.addTab(self.rulebook_view, "Regelwerk")
-        self.tabs.addTab(HelpView(), "Handbuch")
+        self.help_view = HelpView()
+        self.tabs.addTab(self.help_view, "Handbuch")
+        # Dezente Symbole je Tab (gold beim aktiven). Die Titel bleiben --
+        # die Sitzung merkt sich den Tab per Titel.
+        self.tabs.setIconSize(QSize(16, 16))
+        for i in range(self.tabs.count()):
+            self.tabs.setTabIcon(i, tab_icon(self.tabs.tabText(i)))
         # Spruenge ins Regelwerk (Kartendetails, Wortlaut, Spielfeld-Protokoll)
         navigation.set_rulebook_opener(self.open_rulebook)
         # Karten-Details von ueberall (Regelwerk-Links, Einkaufsliste)
@@ -127,6 +145,21 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.setCentralWidget(self.tabs)
         self._build_data_menu()
+        # Schriftgroesse: die App (app.main) hat sie schon angewandt; hier
+        # nur der Haken im Menue. Tests bleiben neutral (1.0, nichts gespeichert).
+        self._font_scale = 1.0
+        if restore_session:
+            self._font_scale = self.saved_font_scale()
+        self._build_view_menu()
+        self._build_shortcuts()
+        # Statusleiste: rechts der Kartendaten-Stand, links kurze Meldungen
+        # der Views (navigation.show_status, z. B. "Deck exportiert nach …").
+        self._status_info = QLabel()
+        self._status_info.setObjectName("StatusInfo")
+        self.statusBar().addPermanentWidget(self._status_info)
+        self.statusBar().setSizeGripEnabled(False)
+        navigation.set_status_sink(self._show_status)
+        self._update_status_info()
 
         if self.repo.exists():
             pass  # Suchfilter befuellt SearchView selbst
@@ -176,6 +209,23 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.combo_view)
         self.combo_view.focus_combo(combo_id)
 
+    def practice_combo(self, combo_id: int) -> None:
+        """Aus dem Kombos-Tab: ins Spielfeld wechseln (Heimat-Deck der Kombo,
+        sonst das gewaehlte Deck) und den Kombo-Begleiter starten."""
+        combo = ydb.get_combo(self.repo.db_path, combo_id)
+        if combo is None:
+            return
+        self.tabs.setCurrentWidget(self.playtest_view)
+        view = self.playtest_view
+        if combo["deck_id"] is not None and not view.select_deck(combo["deck_id"]):
+            return                       # Aufzeichnung behalten -> nichts tun
+        if view.deck_cb.currentData() is None:
+            QMessageBox.information(
+                self, "Kombo üben",
+                "Kein Deck vorhanden — lege im Deck-Tab ein Deck an.")
+            return
+        view.choose_combo_start(combo_id)
+
     def _show_card(self, card_id: int) -> None:
         """Aus dem Deck-Tab: Karte im DetailPanel zeigen (lebt im Suche-Tab);
         ins Deck uebernimmt sie der Deck-Tab ('Ins Deck übernehmen')."""
@@ -206,10 +256,14 @@ class MainWindow(QMainWindow):
         self._card_dialog.raise_()
         self._card_dialog.activateWindow()
 
-    def closeEvent(self, event) -> None:
-        # Noch nicht gespeicherte Kombo-Eingaben sichern (Auto-Save-Timer
-        # koennte sonst verfallen).
+    def _flush_pending(self) -> None:
         self.combo_view.flush_pending()
+        self.deck_view.flush_pending()
+
+    def closeEvent(self, event) -> None:
+        # Noch nicht gespeicherte Kombo-/Deck-Notizen sichern (Auto-Save-Timer
+        # koennte sonst verfallen).
+        self._flush_pending()
         if self._restore_session:
             self._save_session_state()
         super().closeEvent(event)
@@ -296,6 +350,84 @@ class MainWindow(QMainWindow):
         self._app_check_action.triggered.connect(
             lambda: self._check_app_version(manual=True)
         )
+        menu.addSeparator()
+        self._backup_action = menu.addAction("Benutzerdaten sichern…")
+        self._backup_action.setToolTip(
+            "Sammlung, Decks, Kombos, Rulings und Übersetzungen in eine Datei sichern")
+        self._backup_action.triggered.connect(self.backup_user_data)
+        self._restore_action = menu.addAction("Sicherung wiederherstellen…")
+        self._restore_action.triggered.connect(self.restore_user_data)
+        menu.setToolTipsVisible(True)
+
+    # -- Benutzerdaten sichern / wiederherstellen -----------------------------
+
+    @staticmethod
+    def _summary_text(info: dict) -> str:
+        return (f"{info['collection']} Sammlungseinträge · {info['decks']} Decks · "
+                f"{info['combos']} Kombos · {info['rulings']} Rulings · "
+                f"{info['translations']} Übersetzungen")
+
+    def backup_user_data(self) -> None:
+        if not self.repo.exists():
+            return
+        self._flush_pending()
+        suggested = f"yugioh-sicherung-{datetime.date.today().isoformat()}.sqlite3"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Benutzerdaten sichern", suggested,
+            "Sicherung (*.sqlite3);;Alle Dateien (*)")
+        if not path:
+            return
+        try:
+            ydb.create_backup(self.repo.db_path, path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Sichern fehlgeschlagen", str(exc))
+            return
+        self._show_status(f"Benutzerdaten gesichert nach {path}")
+
+    def restore_user_data(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Sicherung wiederherstellen", "",
+            "Sicherung (*.sqlite3 *.sqlite3.bak*);;Alle Dateien (*)")
+        if not path:
+            return
+        try:
+            backup = ydb.inspect_backup(path)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Sicherung wiederherstellen", str(exc))
+            return
+        now = (self._summary_text(ydb.inspect_backup(self.repo.db_path))
+               if self.repo.exists() else "keine Daten")
+        pre = os.path.basename(self.repo.db_path) + ydb.PRE_RESTORE_SUFFIX
+        answer = QMessageBox.question(
+            self, "Sicherung wiederherstellen",
+            f"Sicherung (App v{backup['app_version'] or '?'}, Kartendaten "
+            f"v{backup['db_version'] or '?'}):\n  {self._summary_text(backup)}\n\n"
+            f"Jetzt:\n  {now}\n\n"
+            "Die aktuellen Daten werden durch die Sicherung ersetzt. Vorher "
+            f"wird der jetzige Stand als „{pre}“ daneben gesichert. Die "
+            "Kartendaten stammen danach aus der Sicherung (ggf. „Kartendaten "
+            "aktualisieren“).\n\nFortfahren?",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if not self.playtest_view.confirm_discard_recording():
+            return
+        self._flush_pending()
+        try:
+            ydb.restore_backup(self.repo.db_path, path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Wiederherstellen fehlgeschlagen", str(exc))
+            return
+        if self.repo.exists():
+            self.search_view.populate_filters()
+        self.search_view.refresh()
+        self.collection_view.refresh()
+        self.deck_view.reload_decks()
+        self.playtest_view.refresh()
+        self.playtest_view.restart()
+        self.combo_view.refresh()
+        self._update_status_info()
+        self._show_status(f"Sicherung wiederhergestellt ({self._summary_text(backup)})")
 
     # -- App-Update-Hinweis (GitHub-Releases) ---------------------------------
 
@@ -327,10 +459,8 @@ class MainWindow(QMainWindow):
         self._app_check_action.setEnabled(True)
         if info is None:
             if manual:
-                QMessageBox.information(
-                    self, "Auf neue App-Version prüfen",
-                    f"Du nutzt die aktuelle Version (v{ydb.APP_VERSION}).",
-                )
+                self._show_status(
+                    f"Du nutzt die aktuelle Version (v{ydb.APP_VERSION}).")
             return
         notes = info["notes"]
         if len(notes) > 600:
@@ -359,6 +489,8 @@ class MainWindow(QMainWindow):
     def _set_data_actions_enabled(self, on: bool) -> None:
         self._check_action.setEnabled(on)
         self._update_action.setEnabled(on)
+        self._backup_action.setEnabled(on)
+        self._restore_action.setEnabled(on)
 
     def _check_for_update(self) -> None:
         """Billige Versionsabfrage (ein Mini-Request), im Hintergrund, damit
@@ -385,10 +517,7 @@ class MainWindow(QMainWindow):
             if self.repo.exists() else None
         )
         if local == remote:
-            QMessageBox.information(
-                self, "Auf Updates prüfen",
-                f"Die Kartendaten sind aktuell (Version {remote}).",
-            )
+            self._show_status(f"Die Kartendaten sind aktuell (Version {remote}).")
             return
         reply = QMessageBox.question(
             self, "Auf Updates prüfen",
@@ -480,10 +609,8 @@ class MainWindow(QMainWindow):
         self._set_data_actions_enabled(True)
         self._refresh_all()
         version = ydb.local_db_version(self.repo.db_path) or "unbekannt"
-        QMessageBox.information(
-            self, "Aktualisierung",
-            f"{count} Karten aktualisiert (Datenbank-Version {version}).",
-        )
+        self._show_status(
+            f"{count} Karten aktualisiert (Datenbank-Version {version}).")
 
     def _on_update_failed(self, msg: str) -> None:
         self._progress.unlock_and_close()
@@ -505,3 +632,104 @@ class MainWindow(QMainWindow):
         self.deck_view.refresh()
         self.playtest_view.refresh()
         self.combo_view.refresh()
+        self._update_status_info()
+
+    # -- Statusleiste -----------------------------------------------------------
+
+    def _show_status(self, text: str) -> None:
+        """Ziel von navigation.show_status: kurze Meldung links unten."""
+        self.statusBar().showMessage(text, STATUS_TIMEOUT_MS)
+
+    def _update_status_info(self) -> None:
+        """Rechts unten: Stand der Kartendaten."""
+        if not self.repo.exists():
+            self._status_info.setText("Keine Kartendaten")
+            return
+        version = ydb.local_db_version(self.repo.db_path) or "unbekannt"
+        count = f"{self.repo.card_count():,}".replace(",", ".")
+        self._status_info.setText(f"Kartendaten v{version} · {count} Karten")
+
+    # -- Ansicht (Schriftgroesse) und Tastaturkuerzel ---------------------------
+
+    @staticmethod
+    def saved_font_scale() -> float:
+        """Gespeicherte Schriftgroesse (QSettings 'ui/font_scale'), sonst 1.0;
+        nur bekannte Stufen (Menue) gelten."""
+        try:
+            value = float(QSettings().value("ui/font_scale", 1.0))
+        except (TypeError, ValueError):
+            return 1.0
+        scales = [s for _label, s in theme.FONT_SCALES]
+        return value if value in scales else 1.0
+
+    def _build_view_menu(self) -> None:
+        menu = self.menuBar().addMenu("Ansicht")
+        size_menu = menu.addMenu("Schriftgröße")
+        self._font_actions = {}
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        for label, scale in theme.FONT_SCALES:
+            action = size_menu.addAction(f"{label} ({round(scale * 100)} %)")
+            action.setCheckable(True)
+            action.setChecked(scale == self._font_scale)
+            action.triggered.connect(lambda _=False, s=scale: self.set_font_scale(s))
+            group.addAction(action)
+            self._font_actions[scale] = action
+        size_menu.addSeparator()
+        self._bigger_action = size_menu.addAction("Größer")
+        self._bigger_action.setShortcuts([QKeySequence(QKeySequence.StandardKey.ZoomIn),
+                                          QKeySequence("Ctrl+=")])
+        self._bigger_action.triggered.connect(lambda: self._step_font_scale(+1))
+        self._smaller_action = size_menu.addAction("Kleiner")
+        self._smaller_action.setShortcut(QKeySequence(QKeySequence.StandardKey.ZoomOut))
+        self._smaller_action.triggered.connect(lambda: self._step_font_scale(-1))
+        self._normal_action = size_menu.addAction("Normal")
+        self._normal_action.setShortcut(QKeySequence("Ctrl+0"))
+        self._normal_action.triggered.connect(lambda: self.set_font_scale(1.0))
+        menu.addSeparator()
+        help_action = menu.addAction("Handbuch")
+        help_action.setShortcut(QKeySequence("F1"))      # auch auf macOS F1
+        help_action.triggered.connect(self.show_manual)
+        self._help_action = help_action
+
+    def set_font_scale(self, scale: float) -> None:
+        """Schriftgroesse der ganzen App setzen (Ansicht -> Schriftgroesse)."""
+        self._font_scale = scale
+        theme.set_font_scale(QApplication.instance(), scale)
+        if scale in self._font_actions:
+            self._font_actions[scale].setChecked(True)
+        if self._restore_session:
+            QSettings().setValue("ui/font_scale", scale)
+        label = next((lbl for lbl, s in theme.FONT_SCALES if s == scale), "")
+        self._show_status(f"Schriftgröße: {label} ({round(scale * 100)} %)")
+
+    def _step_font_scale(self, step: int) -> None:
+        scales = [s for _label, s in theme.FONT_SCALES]
+        idx = scales.index(self._font_scale) if self._font_scale in scales else 1
+        idx = max(0, min(len(scales) - 1, idx + step))
+        if scales[idx] != self._font_scale:
+            self.set_font_scale(scales[idx])
+
+    def _build_shortcuts(self) -> None:
+        """Fensterweite Kuerzel (QShortcut je Taste, auffindbar in
+        self.shortcuts): Strg+1..7 Tabs, Strg+F Suchfeld des Tabs."""
+        self.shortcuts: dict[str, QShortcut] = {}
+        for i in range(self.tabs.count()):
+            key = f"Ctrl+{i + 1}"
+            sc = QShortcut(QKeySequence(key), self)
+            sc.activated.connect(lambda idx=i: self.tabs.setCurrentIndex(idx))
+            self.shortcuts[key] = sc
+        find = QShortcut(QKeySequence(QKeySequence.StandardKey.Find), self)
+        find.activated.connect(self.focus_search)
+        self.shortcuts["Ctrl+F"] = find
+
+    def focus_search(self) -> None:
+        """Strg+F: ins Suchfeld des aktiven Tabs (falls der Tab eines hat)."""
+        widget = self.tabs.currentWidget()
+        focus = getattr(widget, "focus_search", None)
+        if callable(focus):
+            focus()
+
+    def show_manual(self) -> None:
+        """F1: Handbuch-Tab zeigen."""
+        self.tabs.setCurrentWidget(self.help_view)

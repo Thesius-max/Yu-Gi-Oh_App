@@ -20,7 +20,8 @@ def main() -> None:
     # Identitaet fuer QSettings (Sitzungs-/Fensterstatus).
     app.setOrganizationName(ydb.APP_DIR_NAME)
     app.setApplicationName(ydb.APP_DIR_NAME)
-    apply_theme(app)
+    # Schriftgroesse aus der letzten Sitzung (Ansicht -> Schriftgroesse).
+    apply_theme(app, MainWindow.saved_font_scale())
     win = MainWindow(restore_session=True)
     win.show()
     sys.exit(app.exec())

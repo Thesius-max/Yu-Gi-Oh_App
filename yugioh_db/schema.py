@@ -153,6 +153,23 @@ CREATE TABLE IF NOT EXISTS deck_cards (
 );
 CREATE INDEX IF NOT EXISTS idx_deck_cards_deck ON deck_cards(deck_id);
 
+-- Side-Plaene je Deck (Matchup): welche Side-Karten rein, welche Main/Extra-
+-- Karten raus. Beratend -- side_plan_check meldet Unstimmigkeiten, nichts
+-- wird erzwungen; der Deck-Inhalt selbst bleibt unveraendert.
+CREATE TABLE IF NOT EXISTS side_plans (
+    plan_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+    deck_id  INTEGER NOT NULL REFERENCES decks(deck_id) ON DELETE CASCADE,
+    name     TEXT NOT NULL,
+    notes    TEXT
+);
+CREATE TABLE IF NOT EXISTS side_plan_cards (
+    plan_id   INTEGER NOT NULL REFERENCES side_plans(plan_id) ON DELETE CASCADE,
+    card_id   INTEGER NOT NULL REFERENCES cards(id),
+    direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+    quantity  INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (plan_id, card_id, direction)
+);
+
 -- Kombo-Bibliothek: eigene Guides aus Bausteinen (Karten) und Schritten.
 CREATE TABLE IF NOT EXISTS combos (
     combo_id     INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -245,6 +262,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         ("decks", "kind", "TEXT"),
         ("decks", "source", "TEXT"),
         ("decks", "format_date", "TEXT"),
+        ("decks", "notes", "TEXT"),
     ):
         if table not in existing:
             existing[table] = {

@@ -269,6 +269,112 @@ def draw_sample_hand(
     ]
 
 
+# Brick-Beispiele, die die Simulation sammelt (die ersten gezogenen).
+_BRICK_EXAMPLES = 5
+
+
+def _line_starters(db_path: str, deck_id: int) -> list[dict]:
+    """Hauptlinien mit >=1 Starter-Baustein im Main Deck:
+    [{'combo_id', 'name', 'boss', 'starters': {card_id, ...}}], nach Name."""
+    with _conn(db_path) as conn:
+        rows = conn.execute(
+            """SELECT cb.combo_id, cb.name,
+                      COALESCE(b.name_de, b.name) AS boss, cc.card_id
+               FROM combos cb
+               JOIN combo_cards cc
+                 ON cc.combo_id = cb.combo_id AND cc.role = 'starter'
+               LEFT JOIN cards b ON b.id = cb.boss_card_id
+               WHERE cb.parent_combo_id IS NULL
+                 AND cc.card_id IN (SELECT card_id FROM deck_cards
+                                    WHERE deck_id = ? AND zone = 'main')
+               ORDER BY cb.name COLLATE NOCASE, cb.combo_id""",
+            (deck_id,),
+        ).fetchall()
+    lines: dict[int, dict] = {}
+    for r in rows:
+        line = lines.setdefault(r["combo_id"], {
+            "combo_id": r["combo_id"], "name": r["name"], "boss": r["boss"],
+            "starters": set(),
+        })
+        line["starters"].add(r["card_id"])
+    return list(lines.values())
+
+
+def simulate_opening_hands(
+    db_path: str, deck_id: int, hand_size: int = 5, n: int = 10000, rng=None
+) -> dict:
+    """Monte-Carlo-Statistik der Starthand: n Haende aus dem Main Deck
+    (Kopien expandiert, ohne Zuruecklegen). Eine Kombo-Hauptlinie gilt als
+    startbar, wenn >=1 ihrer Starter-Bausteine in der Hand liegt (wie
+    deck_line_playability). Liefert, was sich exakt nur muehsam rechnen
+    laesst: Verteilung der Anzahl startbarer Linien, Linie + Handtrap
+    zusammen, Beispiel-Bricks. 'exact_any_line' (Hypergeometrie auf die
+    Vereinigung aller Starter) dient als Gegenprobe. rng injizierbar.
+
+    Rueckgabe: {'n', 'hand_size', 'deck_size', 'p_any_line',
+    'p_line_and_handtrap', 'p_brick', 'exact_any_line',
+    'lines_dist': {0, 1, 2, 3}  (3 = 3 oder mehr; Anteile),
+    'lines': [{'combo_id', 'name', 'boss', 'p'}] (haeufigste zuerst),
+    'brick_examples': [[name, ...], ...]}. Ohne Main Deck: n = 0."""
+    cards = deck_main_cards(db_path, deck_id)
+    pool: list[int] = []
+    names: dict[int, str] = {}
+    handtraps: set[int] = set()
+    for c in cards:
+        pool.extend([c["card_id"]] * c["copies"])
+        names[c["card_id"]] = c["name"]
+        if "handtrap" in c["roles"]:
+            handtraps.add(c["card_id"])
+    lines = _line_starters(db_path, deck_id)
+    union = set().union(*(ln["starters"] for ln in lines)) if lines else set()
+    copies = {c["card_id"]: c["copies"] for c in cards}
+    k = min(max(0, hand_size), len(pool))
+    result = {
+        "n": 0, "hand_size": hand_size, "deck_size": len(pool),
+        "p_any_line": 0.0, "p_line_and_handtrap": 0.0, "p_brick": 0.0,
+        "exact_any_line": hypergeom_at_least(
+            len(pool), sum(copies[c] for c in union), k) if pool else 0.0,
+        "lines_dist": {0: 0.0, 1: 0.0, 2: 0.0, 3: 0.0},
+        "lines": [], "brick_examples": [],
+    }
+    if not pool or k == 0 or n <= 0:
+        return result
+    rng = rng or random
+    hits = [0] * len(lines)
+    dist = [0, 0, 0, 0]
+    any_line = with_handtrap = 0
+    bricks: list[list[str]] = []
+    for _ in range(n):
+        hand = rng.sample(pool, k)
+        present = set(hand)
+        playable = 0
+        for i, line in enumerate(lines):
+            if not line["starters"].isdisjoint(present):
+                hits[i] += 1
+                playable += 1
+        dist[min(playable, 3)] += 1
+        if playable:
+            any_line += 1
+            if not handtraps.isdisjoint(present):
+                with_handtrap += 1
+        elif len(bricks) < _BRICK_EXAMPLES:
+            bricks.append(sorted(names[c] for c in hand))
+    result.update({
+        "n": n,
+        "p_any_line": any_line / n,
+        "p_line_and_handtrap": with_handtrap / n,
+        "p_brick": 1.0 - any_line / n,
+        "lines_dist": {i: dist[i] / n for i in range(4)},
+        "lines": sorted(
+            ({"combo_id": ln["combo_id"], "name": ln["name"], "boss": ln["boss"],
+              "p": hits[i] / n} for i, ln in enumerate(lines)),
+            key=lambda x: (-x["p"], x["name"].casefold()),
+        ),
+        "brick_examples": bricks,
+    })
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Synergie-Graph & Vorschlaege (Roadmap-Schritt 4)
 # ---------------------------------------------------------------------------

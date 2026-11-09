@@ -26,9 +26,10 @@ from tests._support import HAS_QT, QtTestCase, api_payload_from_db, pump, remove
 
 if HAS_QT:
     from PySide6.QtCore import QCoreApplication, QSettings, Qt
+    from PySide6.QtGui import QAction
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (
-        QDialog, QLineEdit, QListWidget, QMessageBox, QPushButton
+        QApplication, QDialog, QLineEdit, QListWidget, QMessageBox, QPushButton
     )
 
     from yugioh_gui import mainwindow, search
@@ -63,6 +64,15 @@ class E2ETestCase(QtTestCase):
         buttons = [b for b in widget.findChildren(QPushButton) if b.text() == text]
         assert len(buttons) == 1, f"Knopf {text!r}: {len(buttons)} Treffer"
         buttons[0].click()
+
+    @staticmethod
+    def trigger(widget, text: str) -> None:
+        """Den Menuepunkt mit genau dieser Beschriftung innerhalb von 'widget'
+        ausloesen (Menue-Knoepfe wie „Deck ▾“, „Werkzeuge ▾“)."""
+        actions = [a for a in widget.findChildren(QAction) if a.text() == text]
+        assert len(actions) == 1, f"Menüpunkt {text!r}: {len(actions)} Treffer"
+        assert actions[0].isEnabled(), f"Menüpunkt {text!r} deaktiviert"
+        actions[0].trigger()
 
     @staticmethod
     def texts(listw):
@@ -344,13 +354,15 @@ class SearchDeckFlowTests(E2ETestCase):
         for selected in ("YGOPro-Deck (*.ydk)", "Textdatei (*.txt)", "PDF-Datei (*.pdf)",
                          "Markdown (*.md)", "CSV für Excel (*.csv)"):
             self.ui.save_paths.append((base, selected))
-            self.click(dv, "Exportieren…")
+            self.trigger(dv, "Exportieren…")
         for ext in (".ydk", ".txt", ".pdf", ".md", ".csv"):
             self.assertGreater(os.path.getsize(base + ext), 100, ext)
+        # Bestaetigung zusaetzlich unten in der Statusleiste.
+        self.assertEqual(w.statusBar().currentMessage(), f"Deck exportiert nach {base}.csv")
 
         self.ui.open_paths.append((base + ".ydk", ""))
         self.ui.texts.append(("Reimport", True))
-        self.click(dv, "Importieren…")
+        self.trigger(dv, "Importieren…")
         new = dv.deck_id
         self.assertNotEqual(new, src)
         self.assertEqual(dv.deck_cb.currentText(), "Reimport")
@@ -477,6 +489,36 @@ class ComboFlowTests(E2ETestCase):
         self.assertEqual([s["text"] for s in ydb.combo_steps(self.db, combo)], ["NS A"])
 
 
+class PracticeComboFlowTests(E2ETestCase):
+    def test_practice_button_opens_board_with_companion(self):
+        w = self.window()
+        deck = self.own_deck()
+        main = sorted(set(ydb.deck_play_lists(self.db, deck)["main"]))[:2]
+        combo = self.seed_combo("E2E-Üben", {main[0]: "starter", main[1]: None},
+                                deck_id=deck, steps=["NS A", "SS B"])
+        w.tabs.setCurrentWidget(w.combo_view)
+        w.combo_view.focus_combo(combo)
+        self.assertEqual(w.combo_view.combo_id, combo)
+
+        def start(dlg):
+            self.assertEqual(dlg.start_ids(), [main[0]])        # Starter vorbelegt
+            return QDialog.DialogCode.Accepted
+        self.ui.dialogs["_ComboStartDialog"] = start
+        self.click(w.combo_view, "Im Spielfeld üben")
+        pv = w.playtest_view
+        self.assertIs(w.tabs.currentWidget(), pv)
+        self.assertEqual(pv._deck_id, deck)
+        self.assertEqual(pv._combo["combo_id"], combo)
+        self.assertEqual(pv.game.me.hand[0].card_id, main[0])
+        self.assertEqual(pv.combo_pos.text(), "Schritt 1/2")
+        # Auch über das Menü „Üben ▾“ im Spielfeld.
+        self.ui.dialogs["_ComboPickDialog"] = lambda dlg: (dlg._take(), dlg.result())[1]
+        self.trigger(pv, "Kombo üben…")
+        self.assertEqual(pv._combo["combo_id"], combo)
+        self.trigger(pv, "Kombo-Begleiter beenden")
+        self.assertIsNone(pv._combo)
+
+
 class PlaytestRecorderFlowTests(E2ETestCase):
     def test_record_on_board_and_refine_in_combos_tab(self):
         w = self.window()
@@ -566,7 +608,57 @@ class TranslationFlowTests(E2ETestCase):
 
 
 class DataMenuFlowTests(E2ETestCase):
-    """Menue 'Daten': Kartendaten-Update im Hintergrund-Thread (ohne Netz)."""
+    """Menue 'Daten': Kartendaten-Update im Hintergrund-Thread (ohne Netz),
+    Benutzerdaten sichern/wiederherstellen."""
+
+    def test_backup_and_restore_user_data(self):
+        w = self.window()
+        self.use_deck(w)
+        backup = os.path.join(self._dir, "sicherung.sqlite3")
+        # Ungespeicherte Deck-Notiz kommt mit in die Sicherung (flush).
+        w.deck_view.notes_edit.setPlainText("vor der Sicherung")
+        self.ui.save_paths.append((backup, ""))
+        w._backup_action.trigger()
+        before = self.user_data()
+        self.assertEqual(ydb.deck_notes(backup, w.deck_view.deck_id), "vor der Sicherung")
+        self.assertEqual(w.statusBar().currentMessage(),
+                         f"Benutzerdaten gesichert nach {backup}")
+
+        # Danach: Deck weg, Sammlung leer.
+        deck = w.deck_view.deck_id
+        ydb.delete_deck(self.db, deck)
+        conn = ydb._connect(self.db)
+        conn.execute("DELETE FROM collection")
+        conn.commit()
+        conn.close()
+        w.deck_view.reload_decks()
+
+        self.ui.open_paths.append((backup, ""))
+        self.ui.question = QMessageBox.StandardButton.No      # erst ablehnen
+        w._restore_action.trigger()
+        self.assertEqual(self.count("collection"), 0)
+        text = self.ui.last_text()
+        self.assertIn("Sicherung (App v", text)
+        self.assertIn(f"{len(before['collection'])} Sammlungseinträge", text)
+        self.assertIn("Jetzt:\n  0 Sammlungseinträge", text)
+
+        self.ui.open_paths.append((backup, ""))
+        self.ui.question = QMessageBox.StandardButton.Yes
+        w._restore_action.trigger()
+        self.assertEqual(self.user_data(), before)
+        self.assertIn(deck, [w.deck_view.deck_cb.itemData(i)
+                             for i in range(w.deck_view.deck_cb.count())])
+        self.assertTrue(w.statusBar().currentMessage().startswith("Sicherung wiederhergestellt"))
+        self.assertTrue(os.path.isfile(self.db + ydb.PRE_RESTORE_SUFFIX))
+
+        # Fremde Datei: Warnung, nichts passiert.
+        junk = os.path.join(self._dir, "kaputt.sqlite3")
+        with open(junk, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        self.ui.open_paths.append((junk, ""))
+        w._restore_action.trigger()
+        self.assertEqual(self.ui.messages[-1][:2], ("warning", "Sicherung wiederherstellen"))
+        self.assertEqual(self.user_data(), before)
 
     def _patched_api(self, cards, de, version="999.1"):
         stack = [
@@ -592,9 +684,11 @@ class DataMenuFlowTests(E2ETestCase):
         pump()
         self.assertFalse(w._progress.isVisible())
         self.assertTrue(w._update_action.isEnabled())
-        self.assertEqual(self.ui.messages[-1],
-                         ("information", "Aktualisierung",
-                          f"{n_cards} Karten aktualisiert (Datenbank-Version 999.1)."))
+        # Erfolg nur als Statusmeldung (kein Dialog), Stand rechts unten neu.
+        self.assertEqual(self.ui.titles(), ["Kartendaten aktualisieren"])
+        self.assertEqual(w.statusBar().currentMessage(),
+                         f"{n_cards} Karten aktualisiert (Datenbank-Version 999.1).")
+        self.assertIn("Kartendaten v999.1", w._status_info.text())
         self.assertEqual(self.user_data(), before)
         self.assertEqual(w.search_view.race_cb.count(), 1 + len(w.repo.monster_races()))
         self.assertEqual(w.search_view.results.count(), 300)
@@ -635,7 +729,7 @@ class DataMenuFlowTests(E2ETestCase):
         w = self.window()
         cases = [
             (None, "warning", "Keine Antwort von der YGOPRODeck-API"),
-            ("145.88", "information", "Die Kartendaten sind aktuell (Version 145.88)."),
+            ("145.88", "status", "Die Kartendaten sind aktuell (Version 145.88)."),
             ("146.0", "question", "Neue Kartendaten verfügbar (lokal: 145.88, online: 146.0)"),
         ]
         self.ui.question = QMessageBox.StandardButton.No
@@ -644,8 +738,12 @@ class DataMenuFlowTests(E2ETestCase):
                 w._check_action.trigger()
                 self.assertFalse(w._check_action.isEnabled())
                 pump()
-            self.assertEqual(self.ui.messages[-1][0], kind, remote)
-            self.assertIn(snippet, self.ui.messages[-1][2])
+            if kind == "status":                      # "aktuell": nur Statusleiste
+                self.assertIn(snippet, w.statusBar().currentMessage())
+                self.assertEqual(len(self.ui.messages), 1)
+            else:
+                self.assertEqual(self.ui.messages[-1][0], kind, remote)
+                self.assertIn(snippet, self.ui.messages[-1][2])
             self.assertTrue(w._check_action.isEnabled())
         self.assertFalse(os.path.exists(self.db + ".bak"))   # 'Nein' -> kein Update
 
@@ -654,7 +752,7 @@ class DataMenuFlowTests(E2ETestCase):
         news = {"version": "99.0.0", "url": "https://example.invalid/rel", "notes": "x" * 700}
         with mock.patch.object(mainwindow.QDesktopServices, "openUrl") as open_url:
             for result, kind, snippet in (
-                (None, "information", f"Du nutzt die aktuelle Version (v{ydb.APP_VERSION})."),
+                (None, "status", f"Du nutzt die aktuelle Version (v{ydb.APP_VERSION})."),
                 (news, "box", "Version 99.0.0 ist verfügbar"),
                 (OSError("offline"), "warning", "Keine Antwort von GitHub (offline)"),
             ):
@@ -663,13 +761,84 @@ class DataMenuFlowTests(E2ETestCase):
                 with mock.patch.object(ydb, "check_app_update", **effect):
                     w._app_check_action.trigger()
                     pump()
-                self.assertEqual(self.ui.messages[-1][0], kind)
-                self.assertIn(snippet, self.ui.messages[-1][2])
+                if kind == "status":                  # "aktuell": kein Dialog
+                    self.assertEqual(self.ui.messages, [])
+                    self.assertEqual(w.statusBar().currentMessage(), snippet)
+                else:
+                    self.assertEqual(self.ui.messages[-1][0], kind)
+                    self.assertIn(snippet, self.ui.messages[-1][2])
                 self.assertTrue(w._app_check_action.isEnabled())
             # Lange Release-Notes werden gekuerzt; 'Spaeter' oeffnet nichts.
-            self.assertIn("x" * 600 + "…", self.ui.messages[1][2])
-            self.assertNotIn("x" * 601, self.ui.messages[1][2])
+            self.assertIn("x" * 600 + "…", self.ui.messages[0][2])
+            self.assertNotIn("x" * 601, self.ui.messages[0][2])
             open_url.assert_not_called()
+
+
+class ShortcutAndViewFlowTests(E2ETestCase):
+    """Tastaturkuerzel, Ansicht -> Schriftgroesse, Statusleiste und
+    Tab-Icons im echten Hauptfenster."""
+
+    def test_tab_and_search_shortcuts(self):
+        w = self.window()
+        w.show()
+        self.assertEqual(sorted(w.shortcuts),
+                         sorted([f"Ctrl+{i}" for i in range(1, 8)] + ["Ctrl+F"]))
+        w.shortcuts["Ctrl+2"].activated.emit()
+        self.assertIs(w.tabs.currentWidget(), w.collection_view)
+        w.shortcuts["Ctrl+F"].activated.emit()
+        self.assertIs(w.focusWidget(), w.collection_view.filter_text)
+        for key, view, field in (("Ctrl+1", w.search_view, w.search_view.search_box),
+                                 ("Ctrl+5", w.combo_view, w.combo_view.search_edit),
+                                 ("Ctrl+6", w.rulebook_view, w.rulebook_view.search)):
+            w.shortcuts[key].activated.emit()
+            self.assertIs(w.tabs.currentWidget(), view, key)
+            w.shortcuts["Ctrl+F"].activated.emit()
+            self.assertIs(w.focusWidget(), field, key)
+        # Tab ohne Suchfeld (Spielfeld): Strg+F tut nichts.
+        w.shortcuts["Ctrl+4"].activated.emit()
+        w.shortcuts["Ctrl+F"].activated.emit()
+        self.assertIs(w.tabs.currentWidget(), w.playtest_view)
+        # F1 -> Handbuch.
+        self.assertEqual(w._help_action.shortcut().toString(), "F1")
+        w._help_action.trigger()
+        self.assertIs(w.tabs.currentWidget(), w.help_view)
+
+    def test_font_scale_menu(self):
+        app = QApplication.instance()
+        old_sheet = app.styleSheet()
+        self.addCleanup(app.setStyleSheet, old_sheet)     # global: zuruecksetzen
+        w = self.window()
+        self.assertTrue(w._font_actions[1.0].isChecked())
+        # Ohne restore_session wird nichts gespeichert (QSettings unberuehrt).
+        settings = mock.patch.object(mainwindow, "QSettings")
+        fake_settings = settings.start()
+        self.addCleanup(settings.stop)
+        w._font_actions[1.15].trigger()
+        self.assertIn("QWidget { font-size: 11.5pt; }", app.styleSheet())
+        self.assertTrue(w._font_actions[1.15].isChecked())
+        self.assertEqual(w.statusBar().currentMessage(), "Schriftgröße: Groß (115 %)")
+        w._bigger_action.trigger()
+        self.assertTrue(w._font_actions[1.3].isChecked())
+        w._bigger_action.trigger()                        # am Ende: bleibt
+        self.assertTrue(w._font_actions[1.3].isChecked())
+        w._smaller_action.trigger()
+        self.assertTrue(w._font_actions[1.15].isChecked())
+        w._normal_action.trigger()
+        self.assertIn("QWidget { font-size: 10pt; }", app.styleSheet())
+        fake_settings.assert_not_called()
+
+    def test_status_bar_and_tab_icons(self):
+        w = self.window()
+        cards = self.scalar("SELECT COUNT(*) FROM cards")
+        version = ydb.local_db_version(self.db) or "unbekannt"
+        self.assertEqual(w._status_info.text(),
+                         f"Kartendaten v{version} · {cards:,} Karten".replace(",", "."))
+        for i in range(w.tabs.count()):
+            self.assertFalse(w.tabs.tabIcon(i).isNull(), w.tabs.tabText(i))
+        # Views melden ueber navigation.show_status an das Fenster.
+        from yugioh_gui import navigation
+        self.assertTrue(navigation.show_status("Hallo"))
+        self.assertEqual(w.statusBar().currentMessage(), "Hallo")
 
 
 class RulebookFlowTests(E2ETestCase):
@@ -805,6 +974,19 @@ class SessionStateTests(E2ETestCase):
                                              untranslated_only=True)
         self.assertEqual(len(shown), len(expected))
 
+    def test_font_scale_is_remembered(self):
+        app = QApplication.instance()
+        self.addCleanup(app.setStyleSheet, app.styleSheet())
+        self.assertEqual(MainWindow.saved_font_scale(), 1.0)          # nichts gespeichert
+        w = self.window()
+        w._restore_session = True                    # wie im echten App-Lauf
+        w._font_actions[1.3].trigger()
+        self.assertEqual(MainWindow.saved_font_scale(), 1.3)
+        QSettings().setValue("ui/font_scale", "kaputt")
+        self.assertEqual(MainWindow.saved_font_scale(), 1.0)
+        QSettings().setValue("ui/font_scale", 2.5)                    # keine Menue-Stufe
+        self.assertEqual(MainWindow.saved_font_scale(), 1.0)
+
     def test_missing_link_markers_hint(self):
         w = self.window()
         self.assertGreater(ydb.link_markers_missing(self.db), 0)   # Dev-DB: alt
@@ -881,7 +1063,7 @@ class ShoppingAndCardLinkFlowTests(E2ETestCase):
             dlg._open_card(ids.index(cid), 0)        # Doppelklick -> Kartendetails
             return QDialog.DialogCode.Accepted
         self.ui.dialogs["ShoppingListDialog"] = check
-        self.click(w.deck_view, "Einkaufsliste…")
+        self.trigger(w.deck_view, "Einkaufsliste…")
         with open(base + ".csv", encoding="utf-8-sig") as fh:
             self.assertTrue(fh.read().startswith("Fehlt;Name;"))
         self.assertTrue(w._card_dialog.isVisible())

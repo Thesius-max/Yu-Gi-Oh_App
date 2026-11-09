@@ -34,10 +34,14 @@ lokal gehalten — **danach arbeitet die App offline**.
 | **Suche** | Karten finden, Details ansehen, in die Sammlung übernehmen |
 | **Sammlung** | dein physischer Kartenbestand |
 | **Deck** | Decks bauen, prüfen, importieren/exportieren, Kombo-Hilfe |
-| **Spielfeld** | Decks testen — mit Regelwerk, Dummy-Gegner und Kombo-Recorder |
+| **Spielfeld** | Decks testen — mit Regelwerk, Dummy-Gegner, Kombo-Recorder und Kombo-Begleiter |
 | **Kombos** | Kombo-Linien dokumentieren (Bausteine, Rollen, Schritte) |
 | **Regelwerk** | wie man Yu-Gi-Oh spielt: Phasen, Kartenarten, Beschwörungen, Effekte, Ketten, Kartentext lesen |
 | **Handbuch** | diese Hilfe |
+
+**Strg+1** bis **Strg+7** wechseln direkt zu den Tabs (in dieser
+Reihenfolge), **F1** öffnet das Handbuch. Weitere Kürzel und die
+Schriftgröße: Abschnitt **Ansicht & Tastaturkürzel**.
 
 ## Beim allerersten Start
 
@@ -203,16 +207,28 @@ gelistet. Neue Karten kommen am einfachsten über den **Suche-Tab**
     ("Deck-Tab", """\
 # Deck
 
-Links die **Deckliste**, rechts der Deck-Inhalt mit den drei Zonen
-**Main / Extra / Side** und der **Kombo-Hilfe**.
+Oben die **Deck-Auswahl** mit **Neues Deck** und zwei Menüs, darunter die
+drei Zonen **Main / Extra / Side** mit **einer** Knopfleiste, rechts die
+**Kombo-Hilfe**.
 
 ## Decks verwalten
 
-- **Neues Deck / Deck löschen** — Decks anlegen und entfernen.
-- **Karten hinzufügen:** per **+ Karte hinzufügen** unter der jeweiligen
-  Zone (Suche nach Name oder Text).
-- **−1 / +1 / Entfernen** — Kopienzahl der markierten Karte ändern.
-- **→ Deck / → Side** — Karte zwischen Main/Extra und Side verschieben.
+- **Neues Deck** legt ein Deck an. Das Menü **Deck ▾** enthält
+  **Umbenennen…**, **Kopieren…** (eine Kopie mit allen Karten, Notizen und
+  Side-Plänen — gut, um eine Variante auszuprobieren), **Importieren…**,
+  **Exportieren…** und **Deck löschen…**; das Menü
+  **Werkzeuge ▾** enthält **Korpus…**, **Vergleich…** und
+  **Einkaufsliste…** (siehe unten).
+- **+ Karte hinzufügen** sucht eine Karte (Name oder Text) und legt sie ins
+  Deck — Main oder Extra ergibt sich aus der Kartenart. **+ Side…** legt die
+  gesuchte Karte ins Side Deck.
+- Die übrigen Knöpfe wirken auf die **markierte Karte**, egal in welcher
+  Zone (es ist immer nur eine Karte in einer Zone markiert):
+  **−1 / +1** ändern die Kopienzahl, **Entfernen** (oder **Entf**) nimmt sie
+  aus der Zone, **→ Side** schiebt eine Kopie ins Side Deck, bei einer
+  Side-Karte heißt der Knopf **→ Deck** und schiebt sie zurück. Ohne
+  markierte Karte sind die Knöpfe ausgegraut.
+- Ein **leeres Side Deck** bleibt schmal, damit Main und Extra Platz haben.
 - Maus über dem Kartennamen zeigt das **Kartenbild**, **Doppelklick** öffnet
   die Kartendetails.
 
@@ -226,6 +242,8 @@ Links die **Deckliste**, rechts der Deck-Inhalt mit den drei Zonen
   Deckbuilding über den Bestand hinaus bleibt für geplante Käufe erlaubt.
 
 ## Import & Export
+
+Beides steht im Menü **Deck ▾**.
 
 - **Importieren…** liest `.ydk`-Dateien (das Standardformat; die Karten-ID
   ist der Passcode). Der Import erzwingt die 3-Kopien-Regel, sortiert
@@ -244,20 +262,20 @@ Links die **Deckliste**, rechts der Deck-Inhalt mit den drei Zonen
 
 ## Korpus… (Referenz-Decks)
 
-Über **Korpus…** importierst du fremde Meta-Decklisten als Referenz. Sie
+Über **Werkzeuge ▾ → Korpus…** importierst du fremde Meta-Decklisten als Referenz. Sie
 **binden keinen Bestand** und tauchen nicht in deiner Deck-Auswahl auf — sie
 speisen nur die Vorschläge (siehe Kombo-Hilfe → Vorschläge). Tagge sie mit
 **Quelle** und **Stand (Datum)**; neuere Listen werden höher gewichtet.
 
 ## Vergleich… (gegen eine Referenz-Liste)
 
-**Vergleich…** stellt das aktive Deck kopiengenau einer Korpus-/Referenz-
+**Werkzeuge ▾ → Vergleich…** stellt das aktive Deck kopiengenau einer Korpus-/Referenz-
 Liste gegenüber (Main + Extra, Side außen vor): was die Referenz **mehr** hat
 und was **du mehr** hast, nach Differenz sortiert.
 
 ## Einkaufsliste…
 
-**Einkaufsliste…** zeigt, welche Karten dir fehlen, um **alle eigenen Decks
+**Werkzeuge ▾ → Einkaufsliste…** zeigt, welche Karten dir fehlen, um **alle eigenen Decks
 gleichzeitig** aus dem Bestand zu bauen (der Bedarf ist die Summe über alle
 Decks; Referenz-Decks zählen nicht) — je Karte Fehlmenge, Bedarf, Bestand und
 in welchen Decks sie steckt. Doppelklick öffnet die Kartendetails,
@@ -266,7 +284,7 @@ in welchen Decks sie steckt. Doppelklick öffnet die Kartendetails,
 
 ## Kombo-Hilfe (rechte Box)
 
-Fünf Reiter:
+Sechs Reiter:
 
 - **Kombos** — Kombos nach Abdeckung im Deck, mit Bausteinen und Schritten.
   **Fehlende Bausteine ins Deck** ergänzt fehlende Karten; **Neue Kombo aus
@@ -285,13 +303,27 @@ Fünf Reiter:
   passende Vorschläge stehen unter „Füllt die Lücke".
 - **Starthand** — interaktiver Simulator: Karten ankreuzen (Wahrscheinlichkeit
   „alle zusammen" oder „mindestens eine") und Zufallshände ziehen, mit
-  Rollen-/Brick-Verdikt.
+  Rollen-/Brick-Verdikt. **Statistik…** zieht 10 000 Hände und zeigt, wie oft
+  **mindestens eine Kombo-Linie startbar** ist (ein Starter-Baustein der Linie
+  in der Hand), wie oft **Linie + Handtrap** zusammenkommen, wie viele Linien
+  eine Hand im Schnitt öffnet (0 / 1 / 2 / 3+), jede Linie einzeln und ein
+  paar **Beispiel-Bricks**. Die Zahl „mindestens eine Linie" wird zur
+  Kontrolle auch exakt gerechnet.
 - **Hebel** — Was-wäre-wenn je Main-Deck-Karte: Wie verändert **eine Kopie
   mehr oder weniger** die Starter-/Handtrap-Wahrscheinlichkeit? Sortiert
   danach, wo +1 am meisten bringt; ±1 verschiebt auch die Deckgröße, deshalb
   bewegen selbst Karten ohne Rolle die Werte. Klick auf eine Zeile zeigt die
   volle Aufschlüsselung (beide Handgrößen, +1 und −1, inkl. Brick). Liegt eine
   Karte über alle Zonen (inkl. Side) schon 3× im Deck, gibt es kein +1.
+- **Notizen** — freie **Deck-Notizen** (speichern automatisch) und
+  **Side-Pläne**: je Matchup legst du fest, welche Side-Deck-Karten **rein**
+  und welche Main-/Extra-Karten **raus** gehen (**Neu…**, **Bearbeiten…** oder
+  Doppelklick, **Löschen**). Die Prüfung warnt, wenn rein und raus nicht
+  gleich viele sind, eine Karte fehlt oder das Main Deck danach nicht
+  zwischen 40 und 60 liegt — sie blockiert nie. Ein ⚠ in der Liste zeigt
+  solche Hinweise (Details im Tooltip). Notizen und Side-Pläne stehen auch
+  im Text-/Markdown-Export des Decks; im Spielfeld spielst du mit
+  **Üben ▾ → Side-Plan** das gesidete Deck.
 
 **Kombo-Linien exportieren…** schreibt die Linien des Decks als `.txt` oder
 `.pdf` — z. B. um sie einem erfahrenen Spieler zum Drüberschauen zu geben.
@@ -305,6 +337,9 @@ Sandkasten oder mit **Regelwerk** und einem **Dummy-Gegner**. Der
 Spielzustand selbst wird nicht gespeichert; **Neue Starthand** beginnt von
 vorn. Dauerhaft bleibt nur, was du mit dem **Kombo-Recorder** (siehe unten)
 ausdrücklich als Kombo speicherst.
+
+Im Menü **Üben ▾** findest du den **Kombo-Begleiter** und **Side-Plan**
+(siehe unten).
 
 Das Brett **passt sich der Fenstergröße an**: Karten und Zonen werden so
 groß, dass Brett und Hand ohne Scrollen sichtbar sind; die Reihen des
@@ -461,6 +496,30 @@ sind auf die Kopien im Deck begrenzt.
 > du. Ergänze im Kombos-Tab die `Eff`-Ursachen (ohne Regelwerk auch die
 > Synchro-Formeln); die beratende Prüfung zeigt, wo noch etwas fehlt.
 > Spielmarken und Gegner-Karten werden nie zu Bausteinen.
+
+## Kombo üben (Begleiter)
+
+**Üben ▾ → Kombo üben…** (oder **Im Spielfeld üben** im Kombos-Tab) wählt
+eine gespeicherte Kombo. Danach legst du fest, welche **Bausteine in die
+Starthand** kommen — vorbelegt sind die als *Starter* eingestuften, ohne
+Rollen die Karten aus der `Start:`-Notiz. Der Rest der Hand wird auf Wunsch
+zufällig aufgefüllt, das Deck gemischt.
+
+Rechts erscheinen die **Schritte** der Kombo: der aktuelle gold, mit
+**◀ / ▶** (oder **Strg+← / Strg+→**) gehst du weiter. Karten, deren Name im
+aktuellen Schritt steht, haben auf Brett und Hand einen **gestrichelten
+Goldrand**; darunter steht, **wo** sie gerade liegen (Hand, Feld, GY, Deck …).
+**Die Züge machst du selbst** — der Begleiter prüft nicht, ob du dem Schritt
+folgst. Kurznamen („Soul") erkennt die Markierung nicht, nur volle deutsche
+oder englische Kartennamen. **Neue Starthand** teilt dieselbe Starthand neu
+aus; **Beenden** oder ein Deckwechsel schließt den Begleiter.
+
+## Mit Side-Plan spielen
+
+**Üben ▾ → Side-Plan** wählt einen Side-Plan des Decks (angelegt im Deck-Tab,
+Reiter **Notizen**). Die nächste Starthand kommt dann aus dem Deck **nach dem
+Siden**; das Protokoll nennt den Plan. „ohne" spielt wieder das normale Deck,
+ein Deckwechsel setzt die Wahl zurück.
 """),
 
     ("Kombos-Tab", """\
@@ -514,6 +573,9 @@ Notation abweicht — sie **blockiert nie**.
 
 **Durchspielen…** zeigt die Schritte einzeln: der aktuelle Schritt gold,
 erledigte normal, kommende abgeblendet (Pfeiltasten oder Buttons).
+**Im Spielfeld üben** wechselt ins Spielfeld (mit dem Heimat-Deck der Kombo)
+und startet den **Kombo-Begleiter**: Bausteine in die Starthand, Schritte
+neben dem Brett.
 
 > **Auto-Speichern:** Name, Archetyp, Notizen und Schritte werden kurz nach der
 > Eingabe automatisch gesichert (und immer vor einem Wechsel). Rollen, Boss und
@@ -554,14 +616,17 @@ Alles über das Menü **„Daten"**.
 ## Kartendaten
 
 - **Auf Updates prüfen** — günstige Abfrage, ob eine neuere Kartendatenbank
-  vorliegt.
+  vorliegt. Sind die Daten aktuell, steht das kurz unten in der
+  **Statusleiste**; rechts unten steht immer der Stand der Kartendaten
+  (Version und Anzahl Karten).
 - **Kartendaten aktualisieren…** — lädt die Daten neu (braucht Internet). Läuft
   im Hintergrund, legt vorher eine `.bak`-Sicherung an und aktualisiert Karten
   per UPSERT — **deine Sammlung, Decks und Kombos bleiben unangetastet**.
 
 ## App-Version
 
-- **Auf neue App-Version prüfen** — fragt bei GitHub nach einer neueren App.
+- **Auf neue App-Version prüfen** — fragt bei GitHub nach einer neueren App
+  (ist deine Version aktuell, meldet das die Statusleiste).
   Es gibt **keinen Auto-Updater**: Bei einer neuen Version erscheint ein Hinweis
   mit Link zur Download-Seite. Zum Aktualisieren den alten App-Ordner durch den
   neuen ersetzen — deine Daten bleiben erhalten (beim ersten Start einer neuen
@@ -569,6 +634,59 @@ Alles über das Menü **„Daten"**.
 
 Die App prüft beim Start still auf neue Versionen; ohne Internet bleibt das
 einfach unsichtbar.
+
+## Sichern & Wiederherstellen
+
+- **Benutzerdaten sichern…** schreibt alles in **eine Datei** (`.sqlite3`):
+  Sammlung, Decks mit Notizen und Side-Plänen, Kombos, Rulings und eigene
+  Übersetzungen — die Kartendaten reisen mit, damit die Sicherung für sich
+  allein funktioniert. Gut vor größeren Umbauten oder zum Umzug auf einen
+  anderen Rechner.
+- **Sicherung wiederherstellen…** zeigt zuerst, was in der Sicherung steckt
+  und was jetzt da ist, und fragt nach. Dann **ersetzt** die Sicherung die
+  aktuellen Daten; der bisherige Stand bleibt als
+  `yugioh.sqlite3.bak-vor-wiederherstellung` daneben liegen. Ältere
+  Sicherungen werden beim Wiederherstellen auf den aktuellen Stand gebracht.
+  Die Kartendaten stammen danach aus der Sicherung — bei Bedarf einmal
+  **Kartendaten aktualisieren…**.
+"""),
+
+    ("Ansicht & Tastaturkürzel", """\
+# Ansicht & Tastaturkürzel
+
+## Schriftgröße
+
+Im Menü **Ansicht → Schriftgröße** stellst du die Schrift der ganzen App
+ein: **Klein (90 %)**, **Normal (100 %)**, **Groß (115 %)** oder
+**Sehr groß (130 %)**. Die Wahl gilt sofort und bleibt für den nächsten
+Start gespeichert. Mit größerer Schrift braucht das Fenster etwas mehr
+Platz; das Spielfeld passt seine Karten automatisch an.
+
+## Statusleiste
+
+Unten links erscheinen kurze Bestätigungen, z. B. **„Deck exportiert nach
+…“** oder **„Die Kartendaten sind aktuell“**, und verschwinden nach ein
+paar Sekunden von selbst. Unten rechts steht der **Stand der Kartendaten**
+(Version und Anzahl Karten). Warnungen und Rückfragen kommen weiterhin als
+Dialog.
+
+## Tastaturkürzel
+
+| Kürzel | Wirkung |
+|---|---|
+| **Strg+1 … Strg+7** | Tab wechseln (Suche, Sammlung, Deck, Spielfeld, Kombos, Regelwerk, Handbuch) |
+| **Strg+F** | ins Suchfeld des aktiven Tabs (Suche, Sammlung, Kombos, Regelwerk, Handbuch) |
+| **F1** | Handbuch öffnen |
+| **Strg++ / Strg+−** | Schrift größer / kleiner |
+| **Strg+0** | Schrift zurück auf Normal |
+| **Entf** | markierte Karte entfernen: Deck-Zone, Sammlung (mit Rückfrage), Kombo-Baustein |
+| **Strg+Z** | im Spielfeld die letzte Aktion rückgängig machen |
+| **← / →** | beim Durchspielen einer Kombo Schritt zurück / vor |
+| **Strg+← / Strg+→** | im Spielfeld: Kombo-Begleiter Schritt zurück / vor |
+
+**Entf** wirkt nur, wenn die Liste oder Tabelle selbst den Fokus hat —
+während du in der Sammlung gerade eine Menge eintippst, löscht Entf nur
+Ziffern.
 """),
 
     ("Konzepte & Prinzipien", """\

@@ -766,6 +766,79 @@ class ThemeAndManualTests(QtTestCase):
         self.assertEqual(app.palette().color(app.palette().ColorRole.Window),
                          theme._build_palette().color(app.palette().ColorRole.Window))
 
+    def test_stylesheet_template_and_font_scale(self):
+        import re
+        from yugioh_gui import theme
+        base = theme._build_qss(1.0)
+        self.assertNotIn("$", base)                       # alle Tokens ersetzt
+        self.assertIn("QWidget { font-size: 10pt; }", base)
+        self.assertIn("#SectionLabel", base)
+        self.assertIn(theme._GOLD, base)
+
+        def sizes(qss):
+            return [(float(v), u) for v, u in re.findall(r"font-size: ([\d.]+)(pt|px)", qss)]
+        doubled = sizes(theme._build_qss(2.0))
+        self.assertEqual(doubled, [(v * 2, u) for v, u in sizes(base)])
+        # px bleibt ganzzahlig, pt hoechstens eine Nachkommastelle.
+        for value, unit in sizes(theme._build_qss(1.15)):
+            if unit == "px":
+                self.assertEqual(value, int(value))
+            self.assertEqual(round(value, 1), value)
+        # Laufzeitwechsel: nur das Stylesheet (Style/Palette bleiben).
+        app = QApplication.instance()
+        old_sheet = app.styleSheet()
+        self.addCleanup(app.setStyleSheet, old_sheet)
+        with mock.patch.object(app, "setStyle") as set_style:
+            theme.set_font_scale(app, 1.3)
+        set_style.assert_not_called()
+        self.assertIn("QWidget { font-size: 13pt; }", app.styleSheet())
+
+    def test_tab_icons(self):
+        from PySide6.QtGui import QIcon
+        from yugioh_gui.icons import TAB_ICON_NAMES, tab_icon
+        self.assertEqual(TAB_ICON_NAMES, ("Suche", "Sammlung", "Deck", "Spielfeld",
+                                          "Kombos", "Regelwerk", "Handbuch"))
+        for name in TAB_ICON_NAMES:
+            icon = tab_icon(name)
+            off = icon.pixmap(16, 16, QIcon.Mode.Normal, QIcon.State.Off).toImage()
+            on = icon.pixmap(16, 16, QIcon.Mode.Normal, QIcon.State.On).toImage()
+            self.assertFalse(off.isNull(), name)
+            self.assertNotEqual(off, on, name)            # aktiv = andere Farbe
+        self.assertTrue(tab_icon("Gibt es nicht").isNull())
+
+    def test_section_label(self):
+        from yugioh_gui.widgets import section_label
+        plain = section_label("Bausteine")
+        self.assertEqual((plain.objectName(), plain.text()), ("SectionLabel", "Bausteine"))
+        noted = section_label("Linien <Boss>", "Doppelklick öffnet")
+        self.assertIn("Linien &lt;Boss&gt;", noted.text())
+        self.assertIn("Doppelklick öffnet", noted.text())
+
+    def test_step_list_and_step_card_matching(self):
+        from yugioh_gui.playtest import step_card_ids
+        from yugioh_gui.widgets import StepList, set_section_text, section_label
+        steps = self.track(StepList())
+        steps.set_steps(["NS A", "SS B", "Link: A + B -> C"])
+        self.assertEqual(steps.current(), 0)
+        steps.set_current(9)                              # begrenzt
+        self.assertEqual(steps.current(), 2)
+        self.assertTrue(steps.item(2).font().bold())
+        self.assertEqual(steps.item(0).foreground().color(), StepList.DONE)
+        steps.set_current(0)
+        self.assertEqual(steps.item(1).foreground().color(), StepList.UPCOMING)
+        steps.set_steps([])
+        steps.set_current(3)
+        self.assertEqual(steps.current(), 0)
+        pieces = [(1, ["Branded Fusion", "Gebrandmarkte Fusion"]), (2, ["Fusion", None]),
+                  (3, ["Aluber the Jester of Despia", "Aluber"])]
+        self.assertEqual(step_card_ids("Act branded fusion -> Send x", pieces), {1})
+        self.assertEqual(step_card_ids("Fusion: A + B", pieces), {2})
+        self.assertEqual(step_card_ids("NS Aluber -> Add Gebrandmarkte Fusion", pieces), {1, 3})
+        self.assertEqual(step_card_ids("SS Kurzname", pieces), set())
+        label = section_label("Kombo")
+        set_section_text(label, "Kombo: <X>", "Züge machst du selbst")
+        self.assertIn("Kombo: &lt;X&gt;", label.text())
+
     def test_manual_sections_render(self):
         from yugioh_gui.manual import _MANUAL_SECTIONS, HelpView
         view = self.track(HelpView())
@@ -841,6 +914,15 @@ class RulebookAndCardHelpTests(QtTestCase):
         self.assertEqual(view.current_key(), "kampf")
         self.assertIn("Schadensberechnung", view.content.toPlainText())
         self.assertFalse(view.show_section("unbekannt"))
+
+    def test_status_sink(self):
+        self.addCleanup(self.nav.set_status_sink, None)
+        self.assertFalse(self.nav.show_status("ohne Fenster"))     # No-op
+        seen = []
+        self.nav.set_status_sink(seen.append)
+        self.assertTrue(self.nav.show_status("Deck exportiert"))
+        self.assertFalse(self.nav.show_status(""))
+        self.assertEqual(seen, ["Deck exportiert"])
 
     def test_navigation_without_or_with_dead_opener(self):
         self.nav.set_rulebook_opener(None)

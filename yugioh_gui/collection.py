@@ -11,7 +11,8 @@ Editoren entstehen erst beim Bearbeiten (Delegates statt Widgets je Zeile
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QEvent, QTimer, Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
 
 import yugioh_db as ydb
 
+from . import navigation
 from .carddetail import CardDetailDialog, PrintPicker
 from .exporting import (
     resolve_export_path, write_csv_file, write_text_file, write_text_pdf
@@ -341,10 +343,15 @@ class CollectionView(QWidget):
         self.table.setItemDelegateForColumn(self.COL_QTY, _QuantityDelegate(self.table))
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.verticalHeader().setVisible(False)
+        # Entf entfernt die gewaehlte Karte (mit Rueckfrage). Nur mit Fokus
+        # auf der Tabelle selbst -- nicht, waehrend die Menge editiert wird.
+        self.delete_shortcut = QShortcut(
+            QKeySequence(QKeySequence.StandardKey.Delete), self.table)
+        self.delete_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        self.delete_shortcut.activated.connect(self._remove_selected)
         # Kompakte Zeilen; der Name bekommt den Platz, "Drucke" nur so viel,
         # wie die laengste Aufschluesselung braucht (_fit_prints_column).
-        self.table.verticalHeader().setDefaultSectionSize(
-            self.fontMetrics().height() + 10)
+        self._fit_row_height()
         header = self.table.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft
                                    | Qt.AlignmentFlag.AlignVCenter)
@@ -432,6 +439,21 @@ class CollectionView(QWidget):
             return
         self._reload_filter_values()
         self._apply_filters()
+
+    def _fit_row_height(self) -> None:
+        self.table.verticalHeader().setDefaultSectionSize(
+            self.fontMetrics().height() + 10)
+
+    def changeEvent(self, event) -> None:
+        # Ansicht -> Schriftgroesse: Zeilenhoehe mitziehen.
+        if event.type() == QEvent.Type.FontChange:
+            self._fit_row_height()
+        super().changeEvent(event)
+
+    def focus_search(self) -> None:
+        """Strg+F: ins Filterfeld der Sammlung springen."""
+        self.filter_text.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.filter_text.selectAll()
 
     def _apply_filters(self) -> None:
         """Nur Daten neu laden und Tabelle befuellen -- ohne Filter-Dropdowns
@@ -686,6 +708,7 @@ class CollectionView(QWidget):
             QMessageBox.warning(self, "Export fehlgeschlagen", str(exc))
             return
         self.summary.setText(f"Sammlung exportiert nach {path}")
+        navigation.show_status(f"Sammlung exportiert nach {path}")
 
     def _update_summary(self) -> None:
         entries, unique, total, untranslated = ydb.collection_summary_stats(

@@ -370,6 +370,11 @@ class SearchView(QSplitter):
 
     # -- Suche + Treffer ----------------------------------------------------------
 
+    def focus_search(self) -> None:
+        """Strg+F: ins Suchfeld dieses Tabs springen (Text markiert)."""
+        self.search_box.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.search_box.selectAll()
+
     def search(self) -> None:
         self._timer.stop()
         if not self.repo.exists():

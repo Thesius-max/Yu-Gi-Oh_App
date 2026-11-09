@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QLabel
 import yugioh_db as ydb
 
 from .tasks import ImageLoader, ImageSignals
+from .theme import _BORDER, _CARD_EDGE, _CARD_FACE, _GOLD, _PANEL, _TEXT_SOFT
 
 # Standard-Bildquelle. Bilder werden lokal zwischengespeichert (kein Hotlinking).
 # Bei Bedarf gegen die in der API gelieferte card_images-URL austauschbar.
@@ -244,10 +245,10 @@ def card_back_pixmap(w: int, h: int) -> QPixmap:
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setBrush(QBrush(QColor("#3a2f4d")))
-    p.setPen(QPen(QColor("#d4af37"), 2))
+    p.setBrush(QBrush(QColor(_BORDER)))
+    p.setPen(QPen(QColor(_GOLD), 2))
     p.drawRoundedRect(1, 1, w - 2, h - 2, 6, 6)
-    p.setBrush(QBrush(QColor("#241a33")))
+    p.setBrush(QBrush(QColor(_PANEL)))
     cx, cy, d = w / 2, h / 2, min(w, h) * 0.26
     p.drawPolygon([QPointF(cx, cy - d), QPointF(cx + d, cy),
                    QPointF(cx, cy + d), QPointF(cx - d, cy)])
@@ -262,10 +263,10 @@ def placeholder_pixmap(name: str, w: int, h: int) -> QPixmap:
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setBrush(QBrush(QColor("#2c2340")))
-    p.setPen(QPen(QColor("#6f6786"), 1))
+    p.setBrush(QBrush(QColor(_CARD_FACE)))
+    p.setPen(QPen(QColor(_CARD_EDGE), 1))
     p.drawRoundedRect(0, 0, w - 1, h - 1, 5, 5)
-    p.setPen(QColor("#cfc6e0"))
+    p.setPen(QColor(_TEXT_SOFT))
     f = p.font(); f.setPointSize(6); p.setFont(f)
     p.drawText(
         pm.rect().adjusted(3, 3, -3, -3),

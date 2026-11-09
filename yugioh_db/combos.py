@@ -322,6 +322,7 @@ def combo_cards(db_path: str, combo_id: int) -> list[sqlite3.Row]:
     with _conn(db_path) as conn:
         return conn.execute(
             """SELECT cc.card_id, COALESCE(c.name_de, c.name) AS name,
+                      c.name AS name_en,
                       c.type, c.frame_type, cc.quantity, cc.role
                FROM combo_cards cc JOIN cards c ON c.id = cc.card_id
                WHERE cc.combo_id = ? ORDER BY COALESCE(c.name_de, c.name)""",
