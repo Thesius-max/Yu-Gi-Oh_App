@@ -21,6 +21,7 @@ der Module (Importe strikt einbahnig, keine Zyklen):
     backup  -- Benutzerdaten sichern/wiederherstellen (ganze DB-Datei),
                automatische Sicherung
     collection_import -- Sammlung aus CSV einlesen
+    wishlist -- Wunschliste, Ueberschuss-/Tauschliste
 """
 
 from .schema import *  # noqa: F401,F403
@@ -31,6 +32,7 @@ from .rulings import *  # noqa: F401,F403
 from .wording import *  # noqa: F401,F403
 from .collection import *  # noqa: F401,F403
 from .collection_import import *  # noqa: F401,F403
+from .wishlist import *  # noqa: F401,F403
 from .decks import *  # noqa: F401,F403
 from .combos import *  # noqa: F401,F403
 from .analysis import *  # noqa: F401,F403

@@ -614,13 +614,20 @@ class DeckViewTests(_ViewTestCase):
 
     def test_corpus_buttons(self):
         view = self._view()
+        counts = []
         self.ui.dialogs["DeckCorpusDiffDialog"] = lambda d: (
-            self.assertEqual(d.ref_cb.count(), self.n_refs()) or QDialog.DialogCode.Accepted)
+            counts.append(d.ref_cb.count()) or QDialog.DialogCode.Accepted)
         self.ui.dialogs["ReferenceDeckDialog"] = lambda d: QDialog.DialogCode.Accepted
+        n_own, n_refs = len(ydb.list_decks(self.db)) - 1, self.n_refs()
         view._open_corpus_diff()
         view._open_corpus()
         for r in ydb.list_reference_decks(self.db):
             ydb.delete_deck(self.db, r["deck_id"])
+        view._open_corpus_diff()                 # eigene Decks reichen
+        self.assertEqual(counts, [n_own + n_refs, n_own])
+        for d in ydb.list_decks(self.db):
+            if d["deck_id"] != view.deck_id:
+                ydb.delete_deck(self.db, d["deck_id"])
         view._open_corpus_diff()
         self.assertEqual(self.ui.titles(), ["Vergleich"])
 
@@ -947,6 +954,94 @@ class CollectionViewTests(_ViewTestCase):
         view.import_csv(bad)
         self.assertIn("Import nicht möglich", self.ui.titles())
         self.assertEqual(ydb.collection_stats(self.db), before)
+
+    def test_lists_menu(self):
+        view = self.track(CollectionView(self.repo))
+        labels = [a.text() for a in view.lists_btn.menu().actions()]
+        self.assertEqual(labels, ["Sets…", "Wunschliste…", "Überschuss / Tausch…"])
+        seen = []
+        for name in ("SetOverviewDialog", "WishlistDialog", "SurplusDialog"):
+            self.ui.dialogs[name] = lambda d, n=name: seen.append(n) or 0
+        for action in view.lists_btn.menu().actions():
+            action.trigger()
+        self.assertEqual(seen, ["SetOverviewDialog", "WishlistDialog", "SurplusDialog"])
+
+    def test_wishlist_dialog(self):
+        from yugioh_gui.collection import WishlistDialog
+        from tests._support import pump
+        a, b = self.unowned_ids(2)
+        dlg = self.track(WishlistDialog(self.repo))
+        self.assertEqual(dlg.table.rowCount(), 0)
+        self.assertFalse(dlg.export_btn.isEnabled())
+
+        def pick(card_id):
+            def handler(d):
+                d.search_box.setText(str(card_id))
+                for i in range(d.list.count()):
+                    if d.list.item(i).data(Qt.ItemDataRole.UserRole) == card_id:
+                        d.list.setCurrentRow(i)
+                return QDialog.DialogCode.Accepted
+            return handler
+        for cid in (a, b):
+            self.ui.dialogs["CardSearchDialog"] = pick(cid)
+            dlg._add_card()
+        self.assertEqual({w["card_id"] for w in ydb.list_wishlist(self.db)}, {a, b})
+        self.assertEqual(dlg.table.rowCount(), 2)
+        row = next(r for r in range(2) if dlg._card_at(r) == a)
+        dlg.table.item(row, dlg.COL_QTY).setData(Qt.ItemDataRole.EditRole, 3)
+        pump()
+        self.assertEqual(ydb.wishlist_quantity(self.db, a), 3)
+        row = next(r for r in range(2) if dlg._card_at(r) == a)
+        self.assertEqual(dlg.table.item(row, 3).text(), "3")
+        dlg.table.item(row, dlg.COL_NOTES).setText("für Deck X")
+        notes = {w["card_id"]: w["notes"] for w in ydb.list_wishlist(self.db)}
+        self.assertEqual(notes[a], "für Deck X")
+        # b besitzen -> erfuellt -> aufraeumen.
+        ydb.add_to_collection(self.db, b, 1)
+        dlg.reload()
+        self.assertTrue(dlg.clean_btn.isEnabled())
+        dlg._remove_fulfilled()
+        self.assertEqual([w["card_id"] for w in ydb.list_wishlist(self.db)], [a])
+        dlg.table.setCurrentCell(0, 0)
+        dlg._remove()
+        self.assertEqual(ydb.list_wishlist(self.db), [])
+
+    def test_surplus_dialog(self):
+        from yugioh_gui.collection import SurplusDialog
+        dlg = self.track(SurplusDialog(self.repo))
+        self.assertEqual(dlg.table.rowCount(), len(ydb.collection_surplus(self.db)))
+        dlg.keep.setValue(3)
+        self.assertEqual(dlg.table.rowCount(), len(ydb.collection_surplus(self.db, keep=3)))
+        self.assertEqual(dlg.table.item(0, 1).text(), str(dlg.items[0]["surplus"]))
+        path = os.path.join(self._dir, "tausch")
+        self.ui.save_paths.append((path, "Textdatei (*.txt)"))
+        dlg.export_btn.click()
+        with open(path + ".txt", encoding="utf-8") as fh:
+            self.assertIn("behalten: mindestens 3 je Karte", fh.read())
+
+    def test_detail_panel_wish_toggle_and_set_missing(self):
+        from yugioh_gui.carddetail import DetailPanel
+        from yugioh_gui.collection import SetMissingDialog
+        cid = self.unowned_ids(1)[0]
+        panel = self.track(DetailPanel(self.repo))
+        panel.show_card(self.repo.get_card(cid))
+        self.assertEqual(panel.wish_btn.text(), "☆")
+        panel.wish_btn.click()
+        self.assertEqual(ydb.wishlist_quantity(self.db, cid), 1)
+        self.assertEqual(panel.wish_btn.text(), "★")
+        self.assertIn("Wunsch: 1", panel.coll_box.title())
+        panel.wish_btn.click()
+        self.assertEqual(ydb.wishlist_quantity(self.db, cid), 0)
+        # Fehlende Set-Karten: Auswahl (oder alle) auf die Wunschliste.
+        sets = [s for s in ydb.collection_set_overview(self.db) if s["owned"] < s["total"]]
+        dlg = self.track(SetMissingDialog(self.repo, sets[0]["prefix"]))
+        dlg.table.selectRow(0)
+        self.assertEqual(dlg.add_to_wishlist(), 1)
+        self.assertEqual([w["card_id"] for w in ydb.list_wishlist(self.db)],
+                         [dlg.cards[0]["card_id"]])
+        dlg.table.clearSelection()
+        self.assertEqual(dlg.add_to_wishlist(), len(dlg.cards))
+        self.assertEqual(len(ydb.list_wishlist(self.db)), len(dlg.cards))
 
     def test_prints_dialog_rarity(self):
         from yugioh_gui.collection import CollectionPrintsDialog

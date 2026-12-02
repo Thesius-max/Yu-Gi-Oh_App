@@ -139,6 +139,9 @@ Aufruf einmal lokal zwischengespeichert.
   Originaldaten unangetastet. Leerst du eine eigene Übersetzung wieder, fällt
   die Karte bis zum nächsten Kartendaten-Update auf Englisch zurück. Deine
   Übersetzungen überleben Kartendaten-Updates.
+- **☆ / ★** — setzt die Karte auf die **Wunschliste** (★ = steht drauf,
+  nochmal klicken entfernt sie). Der Bestand im Sammlungsfeld zeigt dann
+  auch „Wunsch: n“.
 - **Sammlung → Hinzufügen** — legt die Karte in deinen Bestand (gleiche Drucke
   werden zusammengeführt, nicht dupliziert). Davor wählst du optional das
   **Set** (alle bekannten Drucke der Karte) und die **Sprache** (DE ist
@@ -221,15 +224,28 @@ im Suche-Tab folgen bei einer Texteingabe der Relevanz.
   einen eigenen Export so zweimal einzulesen verdoppelt also alles) oder
   **Ersetzen** (die Sammlung wird durch die Datei ersetzt; vorher wird die
   Datenbank als `yugioh.sqlite3.bak-vor-import` gesichert).
-- **Sets…** — zeigt je Set, wie viele seiner Karten du besitzt (`45/79`,
+- **Listen ▾ → Sets…** — zeigt je Set, wie viele seiner Karten du besitzt (`45/79`,
   in Prozent). „Besitz“ zählt jede Karte des Sets, egal aus welchem Druck;
   **„Druck aus dem Set“** zählt nur Drucke, die du genau diesem Set
   zugeordnet hast. Die Spaltenköpfe sortieren. Ein Doppelklick auf ein Set
   filtert die Sammlung darauf. **Fehlende Karten…** listet die Karten des
   gewählten Sets, die du in keinem Druck besitzt (Set-Nummer, Name,
   Seltenheiten), und exportiert sie als `.txt`, `.pdf` oder `.csv` — etwa
-  als Kaufliste. (Die **Einkaufsliste** im Deck-Tab ist davon getrennt: sie
-  rechnet aus, was deinen Decks fehlt.)
+  als Kaufliste; **Auf die Wunschliste** setzt die markierten Karten (ohne
+  Auswahl: alle) je einmal auf die Wunschliste.
+- **Listen ▾ → Wunschliste…** — Karten, die du haben willst. **Wunsch** ist
+  die Menge, die du **insgesamt** besitzen willst; „Fehlt“ rechnet den
+  Bestand dagegen. Menge und Notiz änderst du per Doppelklick, **+ Karte…**
+  sucht eine Karte, **Erfüllte entfernen** räumt Wünsche ab, die du
+  inzwischen besitzt, **Exportieren…** schreibt `.txt`, `.pdf` oder `.csv`.
+  Offene Wünsche erscheinen auch in der **Einkaufsliste** des Deck-Tabs.
+- **Listen ▾ → Überschuss / Tausch…** — Karten, von denen du **mehr** hast,
+  als gebraucht wird: gebraucht sind die Kopien in allen eigenen Decks
+  zusammen (Referenz-Decks zählen nicht), mindestens die Wunsch-Menge und
+  mindestens **Immer behalten** (0–3 je Karte, z. B. 3 = ein Playset
+  behalten). Je Karte steht, wofür der Rest gebraucht wird, und welche
+  Drucke du hast — als Tausch- oder Verkaufsliste exportierbar
+  (`.txt`/`.pdf`/`.csv`).
 - **Aktualisieren** — Liste neu laden.
 - **Ausgewählte Karte entfernen** — nimmt die markierte Karte mit allen
   Drucken aus dem Bestand (einzelne Drucke entfernst du im Drucke-Dialog).
@@ -306,18 +322,25 @@ Beides steht im Menü **Deck ▾**.
 speisen nur die Vorschläge (siehe Kombo-Hilfe → Vorschläge). Tagge sie mit
 **Quelle** und **Stand (Datum)**; neuere Listen werden höher gewichtet.
 
-## Vergleich… (gegen eine Referenz-Liste)
+## Vergleich… (eigenes Deck oder Referenz-Liste)
 
-**Werkzeuge ▾ → Vergleich…** stellt das aktive Deck kopiengenau einer Korpus-/Referenz-
-Liste gegenüber (Main + Extra, Side außen vor): was die Referenz **mehr** hat
-und was **du mehr** hast, nach Differenz sortiert.
+**Werkzeuge ▾ → Vergleich…** stellt das aktive Deck kopiengenau einem zweiten
+gegenüber, nach Differenz sortiert:
+
+- **Eigenes Deck** (oben in der Auswahl) — z. B. ein Deck und seine Kopie aus
+  **Deck ▾ → Kopieren…**: je **Main, Extra und Side Deck** getrennt, was in
+  diesem Deck **mehr** ist und was im anderen. Eine Karte, die nur die Zone
+  gewechselt hat (z. B. ins Side Deck), erscheint in beiden Zonen.
+- **Referenz-Liste** (Korpus) — Main + Extra zusammen, Side außen vor: was
+  die Referenz **mehr** hat und was **du mehr** hast.
 
 ## Einkaufsliste…
 
 **Werkzeuge ▾ → Einkaufsliste…** zeigt, welche Karten dir fehlen, um **alle eigenen Decks
 gleichzeitig** aus dem Bestand zu bauen (der Bedarf ist die Summe über alle
-Decks; Referenz-Decks zählen nicht) — je Karte Fehlmenge, Bedarf, Bestand und
-in welchen Decks sie steckt. Doppelklick öffnet die Kartendetails,
+Decks; Referenz-Decks zählen nicht) und deine **Wunschliste** zu erfüllen
+(Bedarf mindestens die Wunsch-Menge) — je Karte Fehlmenge, Bedarf, Bestand
+und wofür sie gebraucht wird. Doppelklick öffnet die Kartendetails,
 **Exportieren…** speichert die Liste als `.txt`, `.pdf`, `.md` oder
 **CSV für Excel**.
 

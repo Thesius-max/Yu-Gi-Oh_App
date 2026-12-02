@@ -113,6 +113,15 @@ CREATE TABLE IF NOT EXISTS collection (
 );
 CREATE INDEX IF NOT EXISTS idx_collection_card ON collection(card_id);
 
+-- Wunschliste: Karten, die du haben willst (unabhaengig von Decks).
+-- quantity = so viele Kopien willst du insgesamt besitzen.
+CREATE TABLE IF NOT EXISTS wishlist (
+    card_id  INTEGER PRIMARY KEY REFERENCES cards(id),
+    quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity > 0),
+    notes    TEXT,
+    added    TEXT
+);
+
 -- Eigene DE-Uebersetzungen fuer Karten, bei denen die API keine (oder eine
 -- falsche) liefert. Benutzerdaten: build_database wendet sie nach jedem
 -- Karten-UPSERT wieder auf cards an, damit sie Updates ueberleben.

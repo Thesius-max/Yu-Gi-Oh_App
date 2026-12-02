@@ -482,11 +482,20 @@ class DialogTests(QtTestCase):
         self.assertEqual(self.ui.messages, [])
 
     def test_corpus_diff_dialog(self):
-        dlg = self.track(deck_dialogs.DeckCorpusDiffDialog(CardRepository(self.db), self.own_deck()))
-        self.assertEqual(dlg.ref_cb.count(), self.n_refs())
+        deck = self.own_deck()
+        dlg = self.track(deck_dialogs.DeckCorpusDiffDialog(CardRepository(self.db), deck))
+        n_own = len(ydb.list_decks(self.db)) - 1
+        self.assertEqual(dlg.ref_cb.count(), n_own + self.n_refs())
+        # Eigene Decks zuerst, je Zone verglichen.
+        self.assertEqual(dlg.ref_cb.currentData()[1], "own")
+        own_text = dlg.report.toPlainText()
+        self.assertTrue(own_text.startswith("Vergleich mit: "))
+        for title in ("Main Deck:", "Extra Deck:", "Side Deck:"):
+            self.assertIn(title, own_text)
+        dlg.ref_cb.setCurrentIndex(n_own)
         first = dlg.report.toPlainText()
         self.assertTrue(first.startswith("Referenz: "))
-        dlg.ref_cb.setCurrentIndex(3)
+        dlg.ref_cb.setCurrentIndex(n_own + 3)
         self.assertNotEqual(dlg.report.toPlainText().splitlines()[0], first.splitlines()[0])
 
     def test_card_detail_dialog(self):

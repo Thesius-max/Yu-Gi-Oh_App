@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 import yugioh_db as ydb
 
 from . import navigation
-from .carddetail import CardDetailDialog, PrintPicker
+from .carddetail import CardDetailDialog, CardSearchDialog, PrintPicker
 from .exporting import (
     resolve_export_path, write_csv_file, write_text_file, write_text_pdf
 )
@@ -37,6 +37,7 @@ from .labels import (
 )
 from .repository import CardRepository
 from .theme import GROUP_HEADER_BG, GROUP_HEADER_FG, UNTRANSLATED_FG
+from .widgets import menu_button
 
 
 # ---------------------------------------------------------------------------
@@ -499,6 +500,7 @@ class SetMissingDialog(QDialog):
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         header = self.table.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -522,11 +524,17 @@ class SetMissingDialog(QDialog):
         lay.addWidget(self.table, stretch=1)
         row = QHBoxLayout()
         row.addStretch()
+        self.wish_btn = QPushButton("Auf die Wunschliste")
+        self.wish_btn.setToolTip("Markierte Karten (ohne Auswahl: alle) je einmal "
+                                 "auf die Wunschliste setzen")
+        self.wish_btn.setEnabled(bool(self.cards))
+        self.wish_btn.clicked.connect(self.add_to_wishlist)
         self.export_btn = QPushButton("Exportieren…")
         self.export_btn.setEnabled(bool(self.cards))
         self.export_btn.clicked.connect(self._export)
         close = QPushButton("Schließen")
         close.clicked.connect(self.accept)
+        row.addWidget(self.wish_btn)
         row.addWidget(self.export_btn)
         row.addWidget(close)
         lay.addLayout(row)
@@ -535,6 +543,18 @@ class SetMissingDialog(QDialog):
         item = self.table.item(row, 1)
         if item is not None:
             navigation.open_card(item.data(Qt.ItemDataRole.UserRole))
+
+    def add_to_wishlist(self) -> int:
+        """Markierte (ohne Auswahl: alle) fehlenden Karten auf die Wunschliste."""
+        rows = sorted({i.row() for i in self.table.selectedItems()}) or range(
+            self.table.rowCount())
+        ids = [self.table.item(r, 1).data(Qt.ItemDataRole.UserRole) for r in rows]
+        for cid in ids:
+            ydb.add_to_wishlist(self.repo.db_path, cid, 1)
+        msg = f"{len(ids)} Karte(n) aus {self.prefix} auf der Wunschliste"
+        self.info.setText(msg)
+        navigation.show_status(msg)
+        return len(ids)
 
     def _export(self) -> None:
         path, selected = QFileDialog.getSaveFileName(
@@ -554,6 +574,260 @@ class SetMissingDialog(QDialog):
             QMessageBox.warning(self, "Export fehlgeschlagen", str(exc))
             return
         navigation.show_status(f"Fehlende Karten exportiert nach {path}")
+
+
+def _export_list(parent, title: str, default: str, text_fn, csv_fn) -> None:
+    """Gemeinsamer Export fuer Wunsch-/Ueberschussliste: .txt, .pdf oder .csv."""
+    path, selected = QFileDialog.getSaveFileName(
+        parent, title, default,
+        "Textdatei (*.txt);;PDF-Datei (*.pdf);;CSV für Excel (*.csv)")
+    if not path:
+        return
+    path, ext = resolve_export_path(
+        path, selected, {"PDF": ".pdf", "CSV": ".csv", "Text": ".txt"}, ".txt")
+    try:
+        if ext == ".csv":
+            write_csv_file(path, csv_fn())
+        else:
+            (write_text_pdf if ext == ".pdf" else write_text_file)(path, text_fn())
+    except (OSError, ValueError) as exc:
+        QMessageBox.warning(parent, "Export fehlgeschlagen", str(exc))
+        return
+    navigation.show_status(f"{title.split(' ')[0]} exportiert nach {path}")
+
+
+class WishlistDialog(QDialog):
+    """Wunschliste pflegen: Ziel-Menge (so viele willst du insgesamt
+    besitzen) und Notiz je Karte, Karten hinzufuegen/entfernen, erfuellte
+    Wuensche aufraeumen, exportieren. Fehlende Wuensche erscheinen auch in
+    der Einkaufsliste des Deck-Tabs."""
+
+    COLUMNS = ["Karte", "Wunsch", "Im Bestand", "Fehlt", "Notiz"]
+    COL_QTY, COL_NOTES = 1, 4
+
+    def __init__(self, repo: CardRepository, parent=None):
+        super().__init__(parent)
+        self.repo = repo
+        self.setWindowTitle("Wunschliste")
+        self.resize(720, 520)
+        lay = QVBoxLayout(self)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        lay.addWidget(self.summary)
+        self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
+                                   | QAbstractItemView.EditTrigger.EditKeyPressed)
+        self.table.setItemDelegateForColumn(self.COL_QTY, _QuantityDelegate(self.table))
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(self.COL_NOTES, QHeaderView.ResizeMode.Stretch)
+        for col in (1, 2, 3):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+            self.table.setColumnWidth(col, 80)
+        self.table.cellDoubleClicked.connect(self._open_card)
+        self.table.itemChanged.connect(self._on_item_changed)
+        lay.addWidget(self.table, stretch=1)
+        hint = QLabel("„Wunsch“ = so viele Kopien willst du insgesamt besitzen. "
+                      "Doppelklick auf den Namen zeigt die Karte.")
+        hint.setObjectName("HintLabel")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        row = QHBoxLayout()
+        add_btn = QPushButton("+ Karte…")
+        add_btn.clicked.connect(self._add_card)
+        self.remove_btn = QPushButton("Entfernen")
+        self.remove_btn.clicked.connect(self._remove)
+        self.clean_btn = QPushButton("Erfüllte entfernen")
+        self.clean_btn.setToolTip("Karten entfernen, die du inzwischen oft genug besitzt")
+        self.clean_btn.clicked.connect(self._remove_fulfilled)
+        self.export_btn = QPushButton("Exportieren…")
+        self.export_btn.clicked.connect(lambda: _export_list(
+            self, "Wunschliste exportieren", "wunschliste.txt",
+            lambda: ydb.export_wishlist_text(self.repo.db_path),
+            lambda: ydb.export_wishlist_csv(self.repo.db_path)))
+        close = QPushButton("Schließen")
+        close.clicked.connect(self.accept)
+        for b in (add_btn, self.remove_btn, self.clean_btn):
+            row.addWidget(b)
+        row.addStretch()
+        row.addWidget(self.export_btn)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.reload()
+
+    def reload(self, select: int | None = None) -> None:
+        items = ydb.list_wishlist(self.repo.db_path)
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(items))
+        for r, w in enumerate(items):
+            name = QTableWidgetItem(w["name"])
+            name.setData(Qt.ItemDataRole.UserRole, w["card_id"])
+            name.setToolTip(w["name_en"])
+            name.setFlags(name.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            qty = QTableWidgetItem()
+            qty.setData(Qt.ItemDataRole.EditRole, int(w["quantity"]))
+            qty.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            cells = [name, qty]
+            for value in (w["owned"], w["missing"] or "✓"):
+                item = QTableWidgetItem(str(value))
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                cells.append(item)
+            cells.append(QTableWidgetItem(w["notes"] or ""))
+            for col, item in enumerate(cells):
+                self.table.setItem(r, col, item)
+            if w["card_id"] == select:
+                self.table.setCurrentCell(r, 0)
+        self.table.blockSignals(False)
+        missing = sum(w["missing"] for w in items)
+        open_ = sum(1 for w in items if w["missing"])
+        self.summary.setText(
+            f"{len(items)} Karte(n) auf der Wunschliste · {open_} offen · "
+            f"{missing} Kopie(n) fehlen" if items else
+            "Die Wunschliste ist leer. Karten kommen über „+ Karte…“, den "
+            "☆-Knopf im Suche-Tab oder „Fehlende Karten…“ eines Sets hinzu.")
+        self.remove_btn.setEnabled(bool(items))
+        self.clean_btn.setEnabled(len(items) > open_)
+        self.export_btn.setEnabled(bool(items))
+
+    def _card_at(self, row: int):
+        item = self.table.item(row, 0) if row >= 0 else None
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def _open_card(self, row: int, col: int) -> None:
+        if col == 0 and self._card_at(row) is not None:
+            navigation.open_card(self._card_at(row))
+
+    def _on_item_changed(self, item: QTableWidgetItem) -> None:
+        cid = self._card_at(item.row())
+        if cid is None:
+            return
+        if item.column() == self.COL_QTY:
+            try:
+                value = int(item.data(Qt.ItemDataRole.EditRole))
+            except (TypeError, ValueError):
+                return
+            ydb.set_wishlist_quantity(self.repo.db_path, cid, value)
+            QTimer.singleShot(0, lambda: self.reload(cid))
+        elif item.column() == self.COL_NOTES:
+            ydb.set_wishlist_notes(self.repo.db_path, cid, item.text())
+
+    def _add_card(self) -> None:
+        dlg = CardSearchDialog(self.repo, self)
+        dlg.setWindowTitle("Karte auf die Wunschliste")
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        cid = dlg.chosen_card_id() if accepted else None
+        dlg.deleteLater()
+        if cid is not None:
+            ydb.add_to_wishlist(self.repo.db_path, cid, 1)
+            self.reload(cid)
+
+    def _remove(self) -> None:
+        cid = self._card_at(self.table.currentRow())
+        if cid is not None:
+            ydb.remove_from_wishlist(self.repo.db_path, cid)
+            self.reload()
+
+    def _remove_fulfilled(self) -> None:
+        n = ydb.remove_fulfilled_wishes(self.repo.db_path)
+        self.reload()
+        navigation.show_status(f"{n} erfüllte Wünsche entfernt")
+
+
+class SurplusDialog(QDialog):
+    """Ueberschuss-/Tauschliste: Karten, von denen du mehr besitzt, als alle
+    eigenen Decks zusammen, die Wunschliste und 'Immer behalten' verlangen."""
+
+    COLUMNS = ["Karte", "Übrig", "Im Bestand", "Gebraucht für", "Drucke"]
+
+    def __init__(self, repo: CardRepository, parent=None):
+        super().__init__(parent)
+        self.repo = repo
+        self.setWindowTitle("Überschuss / Tauschliste")
+        self.resize(820, 540)
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        top.addWidget(self.summary, stretch=1)
+        top.addWidget(QLabel("Immer behalten:"))
+        self.keep = QSpinBox()
+        self.keep.setRange(0, 3)
+        self.keep.setSuffix(" je Karte")
+        self.keep.setToolTip("So viele Kopien jeder Karte zählen nie als Überschuss "
+                             "(z. B. 3 = ein Playset behalten)")
+        self.keep.valueChanged.connect(lambda _v: self.reload())
+        top.addWidget(self.keep)
+        lay.addLayout(top)
+        self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col, width in ((1, 60), (2, 90)):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+            self.table.setColumnWidth(col, width)
+        for col in (3, 4):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            self.table.setColumnWidth(col, 180)
+        self.table.cellDoubleClicked.connect(self._open_card)
+        lay.addWidget(self.table, stretch=1)
+        hint = QLabel("Gebraucht = alle eigenen Decks gleichzeitig (Referenz-Decks "
+                      "zählen nicht), mindestens die Wunsch-Menge.")
+        hint.setObjectName("HintLabel")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        row = QHBoxLayout()
+        row.addStretch()
+        self.export_btn = QPushButton("Exportieren…")
+        self.export_btn.clicked.connect(lambda: _export_list(
+            self, "Überschuss exportieren", "ueberschuss.txt",
+            lambda: ydb.export_surplus_text(self.repo.db_path, self.keep.value()),
+            lambda: ydb.export_surplus_csv(self.repo.db_path, self.keep.value())))
+        close = QPushButton("Schließen")
+        close.clicked.connect(self.accept)
+        row.addWidget(self.export_btn)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.reload()
+
+    def reload(self) -> None:
+        items = ydb.collection_surplus(self.repo.db_path, self.keep.value())
+        self.items = items
+        self.table.setRowCount(len(items))
+        for r, s in enumerate(items):
+            reason = [f"{d} {n}×" for d, n in s["decks"]]
+            if s["wish"]:
+                reason.append(f"Wunsch {s['wish']}×")
+            cells = (s["name"], str(s["surplus"]), str(s["owned"]),
+                     ", ".join(reason) or "—", s["prints"])
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if col in (1, 2):
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if col == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, s["card_id"])
+                if col in (3, 4):
+                    item.setToolTip(text)
+                self.table.setItem(r, col, item)
+        copies = sum(s["surplus"] for s in items)
+        self.summary.setText(
+            f"{len(items)} Karte(n) mit Überschuss · {copies} übrige Kopie(n)"
+            if items else "Kein Überschuss — alles wird gebraucht.")
+        self.export_btn.setEnabled(bool(items))
+
+    def _open_card(self, row: int, _col: int) -> None:
+        item = self.table.item(row, 0)
+        if item is not None:
+            navigation.open_card(item.data(Qt.ItemDataRole.UserRole))
 
 
 _IMPORT_FIELD_DE = {
@@ -642,14 +916,19 @@ class CollectionView(QWidget):
         import_btn.setToolTip("Sammlung aus einer CSV-Datei einlesen "
                               "(z. B. dem eigenen CSV-Export)")
         import_btn.clicked.connect(self._import)
-        sets_btn = QPushButton("Sets…")
-        sets_btn.setToolTip("Sammlung je Set: wie viele Karten eines Sets du besitzt")
-        sets_btn.clicked.connect(self.open_set_overview)
+        self.lists_btn = menu_button("Listen ▾", [
+            ("Sets…", self.open_set_overview,
+             "Sammlung je Set: wie viele Karten eines Sets du besitzt, was fehlt"),
+            ("Wunschliste…", self.open_wishlist,
+             "Karten, die du haben willst — fließen in die Einkaufsliste ein"),
+            ("Überschuss / Tausch…", self.open_surplus,
+             "Karten, von denen du mehr hast, als Decks und Wunschliste brauchen"),
+        ])
         self.remove_btn = QPushButton("Ausgewählte Karte entfernen")
         self.remove_btn.clicked.connect(self._remove_selected)
         toolbar.addWidget(self.summary, stretch=1)
         toolbar.addWidget(self.reset_btn)
-        toolbar.addWidget(sets_btn)
+        toolbar.addWidget(self.lists_btn)
         toolbar.addWidget(import_btn)
         toolbar.addWidget(export_btn)
         toolbar.addWidget(refresh_btn)
@@ -1075,6 +1354,20 @@ class CollectionView(QWidget):
         dlg = SetOverviewDialog(self.repo, self)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.chosen:
             self.show_set(dlg.chosen)
+        dlg.deleteLater()
+
+    def open_wishlist(self) -> None:
+        if not self.repo.exists():
+            return
+        dlg = WishlistDialog(self.repo, self)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def open_surplus(self) -> None:
+        if not self.repo.exists():
+            return
+        dlg = SurplusDialog(self.repo, self)
+        dlg.exec()
         dlg.deleteLater()
 
     def _export(self) -> None:

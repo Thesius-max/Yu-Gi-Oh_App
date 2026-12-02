@@ -21,6 +21,7 @@ from .analysis import deck_consistency
 from .cards import (
     COLLECTION_CLASS_LABEL, COLLECTION_CLASS_ORDER, card_category, collection_class,
 )
+from .wishlist import collection_surplus, list_wishlist
 from .collection import (
     collection_set_overview, list_collection_cards, prints_summary, set_missing_cards,
 )
@@ -630,11 +631,15 @@ def export_deck_markdown(db_path: str, deck_id: int) -> str:
 
 def _shopping_summary(items: list[dict]) -> str:
     return (f"{len(items)} Karte(n) · {sum(i['missing'] for i in items)} "
-            "fehlende Kopie(n) · Bedarf = alle eigenen Decks gleichzeitig")
+            "fehlende Kopie(n) · Bedarf = alle eigenen Decks gleichzeitig "
+            "bzw. Wunschliste")
 
 
 def _decks_text(item: dict) -> str:
-    return ", ".join(f"{name} {n}x" for name, n in item["decks"])
+    parts = [f"{name} {n}x" for name, n in item["decks"]]
+    if item.get("wish"):
+        parts.append(f"Wunschliste {item['wish']}x")
+    return ", ".join(parts)
 
 
 def export_shopping_list_text(db_path: str) -> str:
@@ -713,3 +718,68 @@ def export_set_missing_csv(db_path: str, prefix: str) -> str:
         [[", ".join(c["codes"]), c["name"], c["name_en"], c["card_id"],
           ", ".join(c["rarities"])] for c in set_missing_cards(db_path, prefix)],
     )
+
+
+# -- Wunschliste / Ueberschuss -------------------------------------------------
+
+def export_wishlist_text(db_path: str) -> str:
+    """Wunschliste als lesbare Liste (.txt/.pdf)."""
+    items = list_wishlist(db_path)
+    out = ["Wunschliste", f"Stand: {datetime.date.today().strftime('%d.%m.%Y')} · "
+           f"{len(items)} Karte(n), {sum(i['missing'] for i in items)} Kopie(n) fehlen", ""]
+    if not items:
+        out.append("  (leer)")
+    for i in items:
+        state = f"fehlt {i['missing']}" if i["missing"] else "erfüllt"
+        note = f" — {i['notes']}" if i["notes"] else ""
+        out.append(f"  {i['quantity']}x {i['name']}   (im Bestand {i['owned']}, "
+                   f"{state}){note}")
+    return "\n".join(out) + "\n"
+
+
+def export_wishlist_csv(db_path: str) -> str:
+    """Wunschliste als CSV fuer Excel (Kartenspalten wie die Sammlung)."""
+    items = list_wishlist(db_path)
+    details = _card_details(db_path, [i["card_id"] for i in items])
+    header = ("Wunsch",) + _CARD_COLUMNS + ("Im Bestand", "Fehlt", "Notizen")
+    return _to_csv(header, [
+        [i["quantity"]] + _card_csv_cells(i["card_id"], details.get(i["card_id"]))
+        + [i["owned"], i["missing"], i["notes"] or ""]
+        for i in items
+    ])
+
+
+def _surplus_reason(item: dict) -> str:
+    parts = [f"{d} {n}x" for d, n in item["decks"]]
+    if item["wish"]:
+        parts.append(f"Wunschliste {item['wish']}x")
+    return ", ".join(parts) or "in keinem Deck"
+
+
+def export_surplus_text(db_path: str, keep: int = 0) -> str:
+    """Ueberschuss-/Tauschliste als lesbare Liste (.txt/.pdf)."""
+    items = collection_surplus(db_path, keep)
+    keep_note = f" · behalten: mindestens {keep} je Karte" if keep else ""
+    out = ["Überschuss / Tauschliste",
+           f"Stand: {datetime.date.today().strftime('%d.%m.%Y')} · {len(items)} "
+           f"Karte(n), {sum(i['surplus'] for i in items)} übrige Kopie(n){keep_note}", ""]
+    if not items:
+        out.append("  (kein Überschuss)")
+    for i in items:
+        prints = f"; Drucke: {i['prints']}" if i["prints"] else ""
+        out.append(f"  {i['surplus']}x {i['name']}   (Bestand {i['owned']}; "
+                   f"{_surplus_reason(i)}{prints})")
+    return "\n".join(out) + "\n"
+
+
+def export_surplus_csv(db_path: str, keep: int = 0) -> str:
+    """Ueberschuss-/Tauschliste als CSV fuer Excel."""
+    items = collection_surplus(db_path, keep)
+    details = _card_details(db_path, [i["card_id"] for i in items])
+    header = ("Übrig",) + _CARD_COLUMNS + ("Im Bestand", "In Decks", "Wunsch",
+                                          "Decks", "Drucke")
+    return _to_csv(header, [
+        [i["surplus"]] + _card_csv_cells(i["card_id"], details.get(i["card_id"]))
+        + [i["owned"], i["bound"], i["wish"], _surplus_reason(i), i["prints"]]
+        for i in items
+    ])

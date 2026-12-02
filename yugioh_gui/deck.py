@@ -524,15 +524,19 @@ class DeckView(QWidget):
         dlg.deleteLater()
 
     def _open_corpus_diff(self) -> None:
-        """Aktuelles Deck gegen eine Korpus-/Referenz-Liste vergleichen."""
+        """Aktuelles Deck mit einem anderen eigenen Deck oder einer
+        Korpus-/Referenz-Liste vergleichen."""
         if not self.repo.exists() or self.deck_id is None:
             QMessageBox.information(self, "Vergleich", "Kein Deck ausgewählt.")
             return
-        if not ydb.list_reference_decks(self.repo.db_path):
+        others = [d for d in ydb.list_decks(self.repo.db_path)
+                  if d["deck_id"] != self.deck_id]
+        if not others and not ydb.list_reference_decks(self.repo.db_path):
             QMessageBox.information(
                 self, "Vergleich",
-                "Keine Korpus-/Referenz-Listen vorhanden. Importiere welche "
-                "über den „Korpus…“-Knopf.",
+                "Kein zweites Deck zum Vergleichen. Lege eines an (z. B. über "
+                "„Deck ▾ → Kopieren…“) oder importiere Referenz-Listen über "
+                "„Korpus…“.",
             )
             return
         DeckCorpusDiffDialog(self.repo, self.deck_id, self).exec()

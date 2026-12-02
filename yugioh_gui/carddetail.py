@@ -535,6 +535,10 @@ class DetailPanel(_CardHelpMixin, CardImageView, QWidget):
         self.edit_trans_btn.setToolTip("Deutsche Übersetzung bearbeiten")
         self.edit_trans_btn.setFixedWidth(48)
         self.edit_trans_btn.clicked.connect(self._edit_translation)
+        # Wunschliste: ☆ = nicht drauf, ★ = drauf (Klick schaltet um).
+        self.wish_btn = QPushButton("☆")
+        self.wish_btn.setFixedWidth(32)
+        self.wish_btn.clicked.connect(self.toggle_wish)
 
         self.stats = QLabel("")
         self.stats.setWordWrap(True)
@@ -563,6 +567,7 @@ class DetailPanel(_CardHelpMixin, CardImageView, QWidget):
         name_row.addWidget(
             self.edit_trans_btn, alignment=Qt.AlignmentFlag.AlignTop
         )
+        name_row.addWidget(self.wish_btn, alignment=Qt.AlignmentFlag.AlignTop)
         self._init_help_buttons(name_row)
         layout.addLayout(name_row)
         layout.addWidget(self.stats)
@@ -577,6 +582,7 @@ class DetailPanel(_CardHelpMixin, CardImageView, QWidget):
         self.qty.setEnabled(on)
         self.add_btn.setEnabled(on)
         self.edit_trans_btn.setEnabled(on)
+        self.wish_btn.setEnabled(on)
         self.wording_btn.setEnabled(on)
         self.rulings_btn.setEnabled(on)
 
@@ -609,7 +615,24 @@ class DetailPanel(_CardHelpMixin, CardImageView, QWidget):
             text += f"  ·  in Decks: {bound}"
             if bound > owned:
                 text += "  ⚠"
+        wish = ydb.wishlist_quantity(self.repo.db_path, card_id)
+        if wish:
+            text += f"  ·  Wunsch: {wish}"
         self.coll_box.setTitle(f"Sammlung — {text}")
+        self.wish_btn.setText("★" if wish else "☆")
+        self.wish_btn.setToolTip(
+            f"Auf der Wunschliste ({wish}×) — Klick entfernt sie" if wish
+            else "Auf die Wunschliste setzen")
+
+    def toggle_wish(self) -> None:
+        """Karte auf die Wunschliste setzen bzw. wieder entfernen."""
+        if self.current_id is None:
+            return
+        if ydb.wishlist_quantity(self.repo.db_path, self.current_id):
+            ydb.remove_from_wishlist(self.repo.db_path, self.current_id)
+        else:
+            ydb.add_to_wishlist(self.repo.db_path, self.current_id, 1)
+        self._update_owned(self.current_id)
 
     def _add_to_collection(self) -> None:
         if self.current_id is None:

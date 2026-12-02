@@ -1,0 +1,163 @@
+"""
+Datenschicht: Wunschliste, Ueberschuss-/Tauschliste, Einkaufsliste mit
+Wuenschen und Vergleich eigener Decks -- gegen eine Temp-Kopie der Dev-DB.
+"""
+
+from __future__ import annotations
+
+import unittest
+
+import yugioh_db as ydb
+
+from tests._support import CardIdsTestCase
+
+
+class WishlistTests(CardIdsTestCase):
+    def test_add_raises_never_lowers_and_merges_notes(self):
+        card = self.unowned_id
+        self.assertEqual(ydb.wishlist_quantity(self.db, card), 0)
+        self.assertEqual(ydb.add_to_wishlist(self.db, card, 2, notes="Turnier"), 2)
+        self.assertEqual(ydb.add_to_wishlist(self.db, card, 1, notes="billig"), 2)
+        [w] = [w for w in ydb.list_wishlist(self.db) if w["card_id"] == card]
+        self.assertEqual((w["quantity"], w["owned"], w["missing"], w["notes"]),
+                         (2, 0, 2, "Turnier; billig"))
+        self.assertIsNotNone(w["added"])
+        with self.assertRaises(ValueError):
+            ydb.add_to_wishlist(self.db, -12345)
+
+    def test_quantity_notes_remove(self):
+        card = self.unowned_id
+        ydb.add_to_wishlist(self.db, card)
+        ydb.set_wishlist_quantity(self.db, card, 3)
+        self.assertEqual(ydb.wishlist_quantity(self.db, card), 3)
+        ydb.set_wishlist_notes(self.db, card, "  ")
+        self.assertIsNone(ydb.list_wishlist(self.db)[0]["notes"])
+        ydb.set_wishlist_quantity(self.db, card, 0)          # 0 entfernt
+        self.assertEqual(ydb.list_wishlist(self.db), [])
+
+    def test_remove_fulfilled(self):
+        a, b = self.unowned_ids(2)
+        ydb.add_to_wishlist(self.db, a, 2)
+        ydb.add_to_wishlist(self.db, b, 1)
+        ydb.add_to_collection(self.db, a, 1)
+        ydb.add_to_collection(self.db, b, 1)
+        self.assertEqual(ydb.remove_fulfilled_wishes(self.db), 1)
+        self.assertEqual([w["card_id"] for w in ydb.list_wishlist(self.db)], [a])
+
+    def test_shopping_list_includes_wishes(self):
+        card = self.unowned_id
+        base = ydb.shopping_list(self.db)
+        ydb.add_to_wishlist(self.db, card, 2)
+        items = {i["card_id"]: i for i in ydb.shopping_list(self.db)}
+        self.assertEqual((items[card]["needed"], items[card]["missing"],
+                          items[card]["wish"], items[card]["decks"]), (2, 2, 2, []))
+        self.assertEqual(len(ydb.shopping_list(self.db, include_wishlist=False)), len(base))
+        # Bedarf = max(Decks, Wunsch): eine Deck-Karte mit kleinerem Wunsch
+        # aendert nichts; ein groesserer Wunsch hebt den Bedarf.
+        deck = self.own_deck()
+        dc = ydb.deck_cards(self.db, deck, "main")[0]
+        needed = ydb.card_bound_in_decks(self.db, dc["card_id"])
+        owned = self.scalar("SELECT COALESCE(SUM(quantity),0) FROM collection "
+                            "WHERE card_id = ?", (dc["card_id"],))
+        ydb.add_to_wishlist(self.db, dc["card_id"], max(needed, owned) + 1)
+        item = {i["card_id"]: i for i in ydb.shopping_list(self.db)}[dc["card_id"]]
+        self.assertEqual(item["needed"], max(needed, owned) + 1)
+        self.assertEqual(item["missing"], item["needed"] - owned)
+        self.assertTrue(item["decks"])
+        text = ydb.export_shopping_list_text(self.db)
+        self.assertIn(f"Wunschliste {item['wish']}x", text)
+
+    def test_exports(self):
+        card = self.unowned_id
+        ydb.add_to_wishlist(self.db, card, 2, notes="Notiz")
+        text = ydb.export_wishlist_text(self.db)
+        self.assertIn("2 Kopie(n) fehlen", text)
+        self.assertIn("— Notiz", text)
+        lines = ydb.export_wishlist_csv(self.db).strip().splitlines()
+        self.assertEqual(lines[0].split(";")[0], "Wunsch")
+        self.assertEqual(len(lines), 2)
+
+    def test_backup_summary_counts_wishes(self):
+        ydb.add_to_wishlist(self.db, self.unowned_id)
+        self.assertEqual(ydb.inspect_backup(self.db)["wishlist"], 1)
+
+
+class SurplusTests(CardIdsTestCase):
+    def test_surplus_is_owned_minus_needed(self):
+        items = {i["card_id"]: i for i in ydb.collection_surplus(self.db)}
+        for c in ydb.list_collection_cards(self.db):
+            bound = ydb.card_bound_in_decks(self.db, c["card_id"])
+            expected = c["quantity"] - bound
+            if expected > 0:
+                self.assertEqual(items[c["card_id"]]["surplus"], expected)
+                self.assertEqual(items[c["card_id"]]["bound"], bound)
+            else:
+                self.assertNotIn(c["card_id"], items)
+        surplus = [i["surplus"] for i in items.values()]
+        self.assertEqual([i["surplus"] for i in ydb.collection_surplus(self.db)],
+                         sorted(surplus, reverse=True))
+
+    def test_keep_and_wishlist_reduce_surplus(self):
+        card = self.unowned_id
+        ydb.add_to_collection(self.db, card, 4)
+        get = lambda **kw: {i["card_id"]: i for i in
+                            ydb.collection_surplus(self.db, **kw)}.get(card)
+        self.assertEqual(get()["surplus"], 4)
+        self.assertEqual(get(keep=3)["surplus"], 1)
+        ydb.add_to_wishlist(self.db, card, 2)
+        self.assertEqual(get()["surplus"], 2)
+        self.assertEqual(get(keep=3)["surplus"], 1)
+        ydb.set_wishlist_quantity(self.db, card, 4)
+        self.assertIsNone(get())
+
+    def test_reference_decks_bind_nothing(self):
+        card = self.unowned_id
+        ydb.add_to_collection(self.db, card, 2)
+        ref = ydb.create_deck(self.db, "Meta", kind="reference")
+        ydb.add_card_to_deck(self.db, ref, card, count=2)
+        own = ydb.create_deck(self.db, "Eigenes")
+        ydb.add_card_to_deck(self.db, own, card, count=1)
+        [item] = [i for i in ydb.collection_surplus(self.db) if i["card_id"] == card]
+        self.assertEqual((item["surplus"], item["decks"]), (1, [("Eigenes", 1)]))
+        text = ydb.export_surplus_text(self.db)
+        self.assertIn(f"1x {item['name']}", text)
+        self.assertIn("Eigenes 1x", text)
+        csv_lines = ydb.export_surplus_csv(self.db, keep=1).strip().splitlines()
+        self.assertEqual(csv_lines[0].split(";")[0], "Übrig")
+        self.assertEqual(len(csv_lines), 1 + len(ydb.collection_surplus(self.db, keep=1)))
+
+
+class DeckCompareTests(CardIdsTestCase):
+    def test_copy_is_identical_then_differs_per_zone(self):
+        deck = self.own_deck()
+        copy = ydb.duplicate_deck(self.db, deck, "Kopie")
+        c = ydb.deck_compare(self.db, deck, copy)
+        self.assertTrue(c["same"])
+        self.assertEqual(c["other_name"], "Kopie")
+        # Eine Karte der Kopie ins Side Deck: Main -1, Side +1.
+        card = ydb.deck_cards(self.db, copy, "main")[0]["card_id"]
+        ydb.move_deck_card(self.db, copy, card, "main", "side")
+        c = ydb.deck_compare(self.db, deck, copy)
+        self.assertFalse(c["same"])
+        self.assertEqual([(e["card_id"], e["diff"]) for e in c["zones"]["main"]["extra"]],
+                         [(card, 1)])
+        self.assertEqual([(m["card_id"], m["diff"]) for m in c["zones"]["side"]["missing"]],
+                         [(card, 1)])
+        self.assertEqual(c["zones"]["extra"]["missing"] + c["zones"]["extra"]["extra"], [])
+        # Main+Extra zusammen (Korpus-Sicht) sieht die Side-Karte als fehlend.
+        d = ydb.deck_corpus_diff(self.db, deck, copy)
+        self.assertEqual([e["card_id"] for e in d["extra"]], [card])
+
+    def test_two_own_decks(self):
+        a, b = self.own_deck("RDA-Mitsu"), self.own_deck("Sky Striker")
+        c = ydb.deck_compare(self.db, a, b)
+        for zone in ("main", "extra", "side"):
+            mine = {r["card_id"]: r["quantity"] for r in ydb.deck_cards(self.db, a, zone)}
+            d = c["zones"][zone]
+            self.assertEqual(d["my_total"], sum(mine.values()))
+            for e in d["extra"]:
+                self.assertGreater(mine.get(e["card_id"], 0), e["theirs"])
+
+
+if __name__ == "__main__":
+    unittest.main()

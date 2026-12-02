@@ -340,15 +340,17 @@ def deck_availability(db_path: str, deck_id: int) -> list[dict]:
     return out
 
 
-def shopping_list(db_path: str) -> list[dict]:
+def shopping_list(db_path: str, include_wishlist: bool = True) -> list[dict]:
     """Einkaufsliste ueber alle EIGENEN Decks (Referenz-Decks zaehlen nicht),
     alle Zonen: benoetigt wird die Summe der Kopien -- alle Decks sollen
     gleichzeitig aufgebaut sein koennen (Kopien in anderen Decks binden
-    Bestand). Je Karte mit Fehlmenge:
-      needed  -- Kopien ueber alle eigenen Decks
+    Bestand). Mit include_wishlist zaehlt auch die Wunschliste: Bedarf =
+    max(Summe der Decks, Wunsch-Menge). Je Karte mit Fehlmenge:
+      needed  -- benoetigte Kopien (Decks bzw. Wunsch)
       owned   -- Kopien im Bestand (alle Drucke zusammen)
       missing -- needed - owned (nur Karten mit missing > 0)
-      decks   -- [(Deckname, Kopien), ...]"""
+      decks   -- [(Deckname, Kopien), ...]
+      wish    -- Wunsch-Menge (0 = nicht auf der Wunschliste)"""
     with _conn(db_path) as conn:
         rows = conn.execute(
             """SELECT dc.card_id, COALESCE(c.name_de, c.name) AS name,
@@ -370,11 +372,28 @@ def shopping_list(db_path: str) -> list[dict]:
         })
         entry["needed"] += r["copies"]
         entry["decks"].append((r["deck"], r["copies"]))
+    for entry in cards.values():
+        entry["wish"] = 0
+    if include_wishlist:
+        with _conn(db_path) as conn:
+            wishes = conn.execute(
+                """SELECT w.card_id, w.quantity, COALESCE(c.name_de, c.name) AS name,
+                          COALESCE((SELECT SUM(col.quantity) FROM collection col
+                                    WHERE col.card_id = w.card_id), 0) AS owned
+                   FROM wishlist w JOIN cards c ON c.id = w.card_id""").fetchall()
+        for w in wishes:
+            entry = cards.setdefault(w["card_id"], {
+                "card_id": w["card_id"], "name": w["name"], "needed": 0,
+                "owned": w["owned"], "decks": [],
+            })
+            entry["wish"] = w["quantity"]
+            entry["needed"] = max(entry["needed"], w["quantity"])
     out = []
     for entry in cards.values():
         entry["missing"] = max(0, entry["needed"] - entry["owned"])
         if entry["missing"]:
             out.append(entry)
+    out.sort(key=lambda e: (name_sort_key(e["name"]), e["name"]))
     return out
 
 
@@ -785,16 +804,19 @@ def deck_play_lists(
     return {"main": main, "extra": extra, "names": names, "info": info}
 
 
-def _deck_zone_cards(conn: sqlite3.Connection, deck_id: int) -> dict[int, dict]:
-    """{card_id: {'name', 'copies'}} fuer Main+Extra eines Decks (Kopien je
-    Karte zusammengezaehlt) -- Basis fuer den Korpus-Vergleich."""
+def _deck_zone_cards(conn: sqlite3.Connection, deck_id: int,
+                     zones=("main", "extra")) -> dict[int, dict]:
+    """{card_id: {'name', 'copies'}} fuer die Zonen eines Decks (Standard
+    Main+Extra, Kopien je Karte zusammengezaehlt) -- Basis der Vergleiche."""
+    zones = tuple(zones)
+    marks = ",".join("?" * len(zones))
     rows = conn.execute(
-        """SELECT dc.card_id, COALESCE(c.name_de, c.name) AS name,
+        f"""SELECT dc.card_id, COALESCE(c.name_de, c.name) AS name,
                   SUM(dc.quantity) AS copies
            FROM deck_cards dc JOIN cards c ON c.id = dc.card_id
-           WHERE dc.deck_id = ? AND dc.zone IN ('main', 'extra')
+           WHERE dc.deck_id = ? AND dc.zone IN ({marks})
            GROUP BY dc.card_id""",
-        (deck_id,),
+        (deck_id, *zones),
     ).fetchall()
     return {
         r["card_id"]: {"name": r["name"], "copies": int(r["copies"])}
@@ -802,10 +824,12 @@ def _deck_zone_cards(conn: sqlite3.Connection, deck_id: int) -> dict[int, dict]:
     }
 
 
-def deck_corpus_diff(db_path: str, deck_id: int, ref_deck_id: int) -> dict:
-    """Vergleicht das eigene Deck kopiengenau mit einer Referenz-/Korpus-Liste
-    (jeweils Main+Extra, wie combo_coverage/corpus_edges; Side bleibt aussen
-    vor). Rueckgabe:
+def deck_corpus_diff(db_path: str, deck_id: int, ref_deck_id: int,
+                     zones=("main", "extra")) -> dict:
+    """Vergleicht ein Deck kopiengenau mit einem zweiten -- einer Referenz-/
+    Korpus-Liste oder einem anderen eigenen Deck. Standard: Main+Extra
+    zusammen (wie combo_coverage/corpus_edges; Side aussen vor); 'zones'
+    waehlt andere Zonen (deck_compare vergleicht je Zone). Rueckgabe:
       {'ref_name', 'my_total', 'ref_total', 'ref_cards', 'shared_cards',
        'missing': [{card_id, name, mine, theirs, diff}],  # Referenz hat mehr
        'extra':   [{card_id, name, mine, theirs, diff}]}  # du hast mehr
@@ -816,8 +840,8 @@ def deck_corpus_diff(db_path: str, deck_id: int, ref_deck_id: int) -> dict:
         ).fetchone()
         if ref is None:
             raise ValueError(f"Referenz-Deck {ref_deck_id} nicht gefunden.")
-        mine = _deck_zone_cards(conn, deck_id)
-        theirs = _deck_zone_cards(conn, ref_deck_id)
+        mine = _deck_zone_cards(conn, deck_id, zones)
+        theirs = _deck_zone_cards(conn, ref_deck_id, zones)
     missing, extra = [], []
     for cid in set(mine) | set(theirs):
         m = mine.get(cid, {}).get("copies", 0)
@@ -839,4 +863,18 @@ def deck_corpus_diff(db_path: str, deck_id: int, ref_deck_id: int) -> dict:
         "shared_cards": len(set(mine) & set(theirs)),
         "missing": missing,
         "extra": extra,
+    }
+
+
+def deck_compare(db_path: str, deck_id: int, other_id: int) -> dict:
+    """Zwei Decks je Zone vergleichen (fuer eigene Decks, z. B. ein Deck und
+    seine Kopie): {'other_name', 'zones': {'main'|'extra'|'side':
+    deck_corpus_diff-Ergebnis dieser Zone}, 'same': bool}. Eine Karte, die
+    nur die Zone gewechselt hat, erscheint in beiden Zonen."""
+    zones = {z: deck_corpus_diff(db_path, deck_id, other_id, zones=(z,))
+             for z in ("main", "extra", "side")}
+    return {
+        "other_name": zones["main"]["ref_name"],
+        "zones": zones,
+        "same": not any(d["missing"] or d["extra"] for d in zones.values()),
     }

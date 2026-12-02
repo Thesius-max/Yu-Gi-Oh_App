@@ -280,27 +280,58 @@ def _format_corpus_diff(d: dict) -> str:
     return "\n".join(lines)
 
 
+_ZONE_TITLES = (("main", "Main Deck"), ("extra", "Extra Deck"), ("side", "Side Deck"))
+
+
+def _format_deck_compare(c: dict) -> str:
+    """Vergleich zweier eigener Decks je Zone als lesbarer Text."""
+    other = c["other_name"]
+    lines = [f"Vergleich mit: {other} (eigenes Deck)", ""]
+    if c["same"]:
+        lines.append("Beide Decks sind identisch.")
+        return "\n".join(lines)
+    for zone, title in _ZONE_TITLES:
+        d = c["zones"][zone]
+        lines.append(f"{title}: dieses Deck {d['my_total']} · {other} {d['ref_total']}")
+        if not d["missing"] and not d["extra"]:
+            lines.append("  gleich")
+        if d["extra"]:
+            lines.append(f"  Mehr in diesem Deck ({len(d['extra'])}):")
+            lines += [f"    +{e['diff']}  {e['name']}   (hier {e['mine']} / dort {e['theirs']})"
+                      for e in d["extra"]]
+        if d["missing"]:
+            lines.append(f"  Mehr in {other} ({len(d['missing'])}):")
+            lines += [f"    +{m['diff']}  {m['name']}   (hier {m['mine']} / dort {m['theirs']})"
+                      for m in d["missing"]]
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
 class DeckCorpusDiffDialog(QDialog):
-    """Vergleicht das aktuelle Deck (Main+Extra, kopiengenau) mit einer
-    waehlbaren Korpus-/Referenz-Liste: was fehlt dir, was hast du extra.
-    Reine Anzeige; aendert nichts am Deck."""
+    """Vergleicht das aktuelle Deck kopiengenau mit einem zweiten: einem
+    anderen eigenen Deck (je Zone, inkl. Side) oder einer Korpus-/Referenz-
+    Liste (Main+Extra: was fehlt dir, was hast du extra). Reine Anzeige;
+    aendert nichts am Deck. 'ref_cb' traegt (deck_id, 'own'|'ref')."""
 
     def __init__(self, repo: "CardRepository", deck_id: int, parent=None):
         super().__init__(parent)
         self.repo = repo
         self.deck_id = deck_id
-        self.setWindowTitle("Deck-Vergleich mit Korpus-Liste")
+        self.setWindowTitle("Deck-Vergleich")
         self.resize(560, 620)
 
         layout = QVBoxLayout(self)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Referenz-Liste:"))
+        row.addWidget(QLabel("Vergleichen mit:"))
         self.ref_cb = QComboBox()
+        for d in ydb.list_decks(repo.db_path):
+            if d["deck_id"] != deck_id:
+                self.ref_cb.addItem(f"Eigenes Deck: {d['name']}", (d["deck_id"], "own"))
         for d in ydb.list_reference_decks(repo.db_path):
-            label = d["name"]
+            label = f"Referenz: {d['name']}"
             if d["format_date"]:
                 label += f" ({d['format_date']})"
-            self.ref_cb.addItem(label, d["deck_id"])
+            self.ref_cb.addItem(label, (d["deck_id"], "ref"))
         self.ref_cb.currentIndexChanged.connect(self._update)
         row.addWidget(self.ref_cb, stretch=1)
         layout.addLayout(row)
@@ -318,16 +349,21 @@ class DeckCorpusDiffDialog(QDialog):
         self._update()
 
     def _update(self) -> None:
-        ref_id = self.ref_cb.currentData()
-        if ref_id is None:
+        data = self.ref_cb.currentData()
+        if data is None:
             self.report.setPlainText("")
             return
+        other_id, kind = data
         try:
-            d = ydb.deck_corpus_diff(self.repo.db_path, self.deck_id, ref_id)
+            if kind == "own":
+                text = _format_deck_compare(
+                    ydb.deck_compare(self.repo.db_path, self.deck_id, other_id))
+            else:
+                text = _format_corpus_diff(
+                    ydb.deck_corpus_diff(self.repo.db_path, self.deck_id, other_id))
         except ValueError as exc:
-            self.report.setPlainText(str(exc))
-            return
-        self.report.setPlainText(_format_corpus_diff(d))
+            text = str(exc)
+        self.report.setPlainText(text)
 
 
 class ShoppingListDialog(QDialog):
@@ -340,7 +376,7 @@ class ShoppingListDialog(QDialog):
     def __init__(self, repo: CardRepository, parent=None):
         super().__init__(parent)
         self.repo = repo
-        self.setWindowTitle("Einkaufsliste — alle eigenen Decks")
+        self.setWindowTitle("Einkaufsliste — eigene Decks und Wunschliste")
         self.resize(760, 520)
         lay = QVBoxLayout(self)
         self.summary = QLabel()
@@ -358,7 +394,9 @@ class ShoppingListDialog(QDialog):
         lay.addWidget(self.table, stretch=1)
         row = QHBoxLayout()
         hint = QLabel("Bedarf = alle eigenen Decks gleichzeitig aufgebaut "
-                      "(Kopien in anderen Decks binden Bestand).")
+                      "(Kopien in anderen Decks binden Bestand), mindestens "
+                      "die Menge auf der Wunschliste.")
+        hint.setWordWrap(True)
         hint.setObjectName("HintLabel")
         row.addWidget(hint, stretch=1)
         self.export_btn = QPushButton("Exportieren…")
@@ -384,12 +422,15 @@ class ShoppingListDialog(QDialog):
                 cell = QTableWidgetItem(str(item[key]))
                 cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.table.setItem(r, col, cell)
-            self.table.setItem(r, 4, QTableWidgetItem(
-                ", ".join(f"{d} {n}x" for d, n in item["decks"])))
+            sources = [f"{d} {n}x" for d, n in item["decks"]]
+            if item["wish"]:
+                sources.append(f"Wunschliste {item['wish']}x")
+            self.table.setItem(r, 4, QTableWidgetItem(", ".join(sources)))
         copies = sum(i["missing"] for i in items)
         self.summary.setText(
             f"{len(items)} Karte(n), {copies} fehlende Kopie(n)." if items
-            else "Es fehlt nichts — alle eigenen Decks sind aus dem Bestand baubar.")
+            else "Es fehlt nichts — alle eigenen Decks sind aus dem Bestand "
+                 "baubar, die Wunschliste ist erfüllt.")
         self.export_btn.setEnabled(bool(items))
 
     def _open_card(self, row: int, _col: int) -> None:

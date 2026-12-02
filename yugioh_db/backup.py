@@ -30,6 +30,7 @@ _SUMMARY_COUNTS = (
     ("combos", "combos", ""),
     ("rulings", "card_rulings", ""),
     ("translations", "card_translations", ""),
+    ("wishlist", "wishlist", ""),
     ("cards", "cards", ""),
 )
 
@@ -168,7 +169,7 @@ def _has_user_data(db_path: str) -> bool:
     conn = sqlite3.connect(f"file:{_uri_path(db_path)}?mode=ro", uri=True)
     try:
         for table in ("collection", "decks", "combos", "card_translations",
-                      "card_rulings"):
+                      "card_rulings", "wishlist"):
             try:
                 if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
                     return True
