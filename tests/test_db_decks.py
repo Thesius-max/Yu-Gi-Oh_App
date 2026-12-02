@@ -10,7 +10,7 @@ import unittest
 
 import yugioh_db as ydb
 
-from tests._support import CardIdsTestCase
+from tests._support import CardIdsTestCase, name_order
 
 UNKNOWN_ID = 999_999_999
 
@@ -261,7 +261,7 @@ class DeckLifecycleTests(CardIdsTestCase):
         ydb.create_deck(self.db, "AAA eigenes")
         ydb.create_deck(self.db, "AAA Referenz", kind="reference")
         names = [d["name"] for d in ydb.list_decks(self.db)]
-        self.assertEqual(names, sorted(names))
+        self.assertEqual(names, sorted(names, key=name_order))
         self.assertIn("AAA eigenes", names)
         self.assertNotIn("AAA Referenz", names)
         self.assertIn("RDA-Mitsu", names)
@@ -275,7 +275,7 @@ class DeckLifecycleTests(CardIdsTestCase):
         self.assertEqual({r["card_id"]: r["name"] for r in rows},
                          {cid: self.display_name(cid) for cid in ids})
         names = [r["name"] for r in rows]
-        self.assertEqual(names, sorted(names))
+        self.assertEqual(names, sorted(names, key=name_order))
 
     def test_deck_counts_of_real_deck(self):
         deck = self.own_deck()

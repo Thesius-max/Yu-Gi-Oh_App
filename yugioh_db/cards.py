@@ -121,6 +121,50 @@ def card_category(card_type: Optional[str]) -> str:
     return "other"
 
 
+# Feinere Klassen fuer die Sammlung: Monster getrennt nach ihrem Deck
+# (Fusion/Synchro/Xyz/Link inkl. Pendel -> Extra Deck; Ritual -> Main Deck).
+COLLECTION_CLASS_ORDER = ("main_monster", "extra_monster", "spell", "trap", "other")
+COLLECTION_CLASS_LABEL = {
+    "main_monster": "Main-Deck-Monster",
+    "extra_monster": "Extra-Deck-Monster",
+    "spell": "Zauber",
+    "trap": "Falle",
+    "other": "Sonstige",
+}
+
+
+def collection_class(card_type: Optional[str], frame_type: Optional[str]) -> str:
+    """Klasse einer Karte in der Sammlung: wie card_category, Monster aber
+    aufgeteilt in 'main_monster' / 'extra_monster' (ueber deck_zone_for)."""
+    cat = card_category(card_type)
+    if cat != "monster":
+        return cat
+    if deck_zone_for(frame_type, card_type or "") == "extra":
+        return "extra_monster"
+    return "main_monster"
+
+
+def _extra_monster_sql(alias: str = "c") -> str:
+    """SQL-Gegenstueck zu deck_zone_for(...) == 'extra' (ohne Monster-Pruefung)."""
+    frames = ", ".join(f"'{f}'" for f in sorted(EXTRA_DECK_FRAMES))
+    likes = " OR ".join(f"{alias}.type LIKE '%{k}%'"
+                        for k in ("Fusion", "Synchro", "Xyz", "Link"))
+    return f"(LOWER(COALESCE({alias}.frame_type, '')) IN ({frames}) OR {likes})"
+
+
+def card_class_sql(alias: str = "c") -> str:
+    """SQL-Ausdruck fuer collection_class() -- Spell/Trap vor Monster pruefen
+    (wie card_category), Monster nach Deck aufgeteilt."""
+    return (
+        f"CASE WHEN {alias}.type LIKE '%Spell%' THEN 'spell' "
+        f"WHEN {alias}.type LIKE '%Trap%' THEN 'trap' "
+        f"WHEN {alias}.type LIKE '%Monster%' THEN "
+        f"(CASE WHEN {_extra_monster_sql(alias)} THEN 'extra_monster' "
+        f"ELSE 'main_monster' END) "
+        f"ELSE 'other' END"
+    )
+
+
 # Spalten fuer die Spielfeld-Regeln (Beschwoerungen, Material, Zonen, Kampf).
 PLAY_INFO_COLUMNS = (
     "c.id, COALESCE(c.name_de, c.name) AS name, c.type, c.frame_type, "

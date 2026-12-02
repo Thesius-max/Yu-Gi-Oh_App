@@ -10,7 +10,7 @@ import sqlite3
 from typing import Optional
 
 from .cards import PLAY_INFO_COLUMNS, deck_zone_for, play_info_from_row
-from .schema import _conn
+from .schema import _conn, name_sort_key
 
 
 # ---------------------------------------------------------------------------
@@ -136,7 +136,7 @@ def deck_cards(db_path: str, deck_id: int, zone: str) -> list[sqlite3.Row]:
                FROM deck_cards dc
                JOIN cards c ON c.id = dc.card_id
                WHERE dc.deck_id = ? AND dc.zone = ?
-               ORDER BY COALESCE(c.name_de, c.name)""",
+               ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name)""",
             (deck_id, zone),
         ).fetchall()
 
@@ -323,7 +323,7 @@ def deck_availability(db_path: str, deck_id: int) -> list[dict]:
                FROM deck_cards dc JOIN cards c ON c.id = dc.card_id
                WHERE dc.deck_id = ?
                GROUP BY dc.card_id
-               ORDER BY COALESCE(c.name_de, c.name)""",
+               ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name)""",
             (deck_id,),
         ).fetchall()
     out = []
@@ -360,7 +360,7 @@ def shopping_list(db_path: str) -> list[dict]:
                JOIN cards c ON c.id = dc.card_id
                WHERE d.kind IS NULL
                GROUP BY dc.card_id, dc.deck_id
-               ORDER BY COALESCE(c.name_de, c.name), d.name""",
+               ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name), d.name""",
         ).fetchall()
     cards: dict[int, dict] = {}
     for r in rows:
@@ -540,7 +540,7 @@ def _side_zones(conn: sqlite3.Connection, deck_id: int,
         return cards[cid]["name"] if cid in cards else str(cid)
 
     notes: list[str] = []
-    for cid in sorted(outs, key=name):
+    for cid in sorted(outs, key=lambda c: (name_sort_key(name(c)), name(c))):
         want = int(outs[cid])
         if want <= 0:
             continue
@@ -552,7 +552,7 @@ def _side_zones(conn: sqlite3.Connection, deck_id: int,
                 left -= take
         if left:
             notes.append(f"Raus: {name(cid)} — {left}× mehr als in Main/Extra")
-    for cid in sorted(ins, key=name):
+    for cid in sorted(ins, key=lambda c: (name_sort_key(name(c)), name(c))):
         want = int(ins[cid])
         if want <= 0:
             continue
@@ -628,7 +628,7 @@ def export_deck_ydk(db_path: str, deck_id: int) -> str:
                 """SELECT dc.card_id, dc.quantity
                    FROM deck_cards dc JOIN cards c ON c.id = dc.card_id
                    WHERE dc.deck_id = ? AND dc.zone = ?
-                   ORDER BY COALESCE(c.name_de, c.name)""",
+                   ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name)""",
                 (deck_id, zone),
             ).fetchall()
             for r in rows:
@@ -762,7 +762,7 @@ def deck_play_lists(
             f"""SELECT dc.card_id, dc.zone, dc.quantity, {PLAY_INFO_COLUMNS}
                FROM deck_cards dc JOIN cards c ON c.id = dc.card_id
                WHERE dc.deck_id = ?
-               ORDER BY dc.zone, COALESCE(c.name_de, c.name)""",
+               ORDER BY dc.zone, sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name)""",
             (deck_id,),
         ).fetchall()
         if side_plan_id is not None:
@@ -829,8 +829,8 @@ def deck_corpus_diff(db_path: str, deck_id: int, ref_deck_id: int) -> dict:
         elif m > t:
             extra.append({"card_id": cid, "name": name,
                           "mine": m, "theirs": t, "diff": m - t})
-    missing.sort(key=lambda x: (-x["diff"], x["name"]))
-    extra.sort(key=lambda x: (-x["diff"], x["name"]))
+    missing.sort(key=lambda x: (-x["diff"], name_sort_key(x["name"]), x["name"]))
+    extra.sort(key=lambda x: (-x["diff"], name_sort_key(x["name"]), x["name"]))
     return {
         "ref_name": ref["name"],
         "my_total": sum(c["copies"] for c in mine.values()),

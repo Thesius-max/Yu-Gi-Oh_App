@@ -285,6 +285,7 @@ class MainWindow(QMainWindow):
         s.setValue("coll/attr", cv.filter_attr.currentData() or "")
         s.setValue("coll/arch", cv.filter_arch.currentData() or "")
         s.setValue("coll/untranslated", cv.filter_untranslated.isChecked())
+        s.setValue("coll/in_text", cv.filter_in_text.isChecked())
         s.setValue("play/rules", self.playtest_view.rule_mode)
 
     def _restore_session_state(self) -> None:
@@ -300,7 +301,7 @@ class MainWindow(QMainWindow):
         cv = self.collection_view
         widgets = (
             cv.filter_text, cv.filter_cat, cv.filter_attr,
-            cv.filter_arch, cv.filter_untranslated,
+            cv.filter_arch, cv.filter_untranslated, cv.filter_in_text,
         )
         for w in widgets:
             w.blockSignals(True)
@@ -314,6 +315,7 @@ class MainWindow(QMainWindow):
         cv.filter_untranslated.setChecked(
             s.value("coll/untranslated", False, type=bool)
         )
+        cv.filter_in_text.setChecked(s.value("coll/in_text", False, type=bool))
         for w in widgets:
             w.blockSignals(False)
         if self.repo.exists():

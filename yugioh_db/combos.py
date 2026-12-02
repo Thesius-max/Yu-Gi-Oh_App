@@ -325,7 +325,7 @@ def combo_cards(db_path: str, combo_id: int) -> list[sqlite3.Row]:
                       c.name AS name_en,
                       c.type, c.frame_type, cc.quantity, cc.role
                FROM combo_cards cc JOIN cards c ON c.id = cc.card_id
-               WHERE cc.combo_id = ? ORDER BY COALESCE(c.name_de, c.name)""",
+               WHERE cc.combo_id = ? ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name)""",
             (combo_id,),
         ).fetchall()
 
@@ -378,7 +378,7 @@ def _combo_coverage_deck(conn: sqlite3.Connection, combo_id: int, deck_id: int) 
                             WHERE dc.deck_id = ? AND dc.card_id = cc.card_id
                               AND dc.zone IN ('main','extra')), 0) AS have
            FROM combo_cards cc JOIN cards c ON c.id = cc.card_id
-           WHERE cc.combo_id = ? ORDER BY COALESCE(c.name_de, c.name)""",
+           WHERE cc.combo_id = ? ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name)""",
         (deck_id, combo_id),
     ).fetchall()
     return _coverage_result(pieces)
@@ -393,7 +393,7 @@ def _combo_coverage_collection(conn: sqlite3.Connection, combo_id: int) -> dict:
                   COALESCE((SELECT SUM(col.quantity) FROM collection col
                             WHERE col.card_id = cc.card_id), 0) AS have
            FROM combo_cards cc JOIN cards c ON c.id = cc.card_id
-           WHERE cc.combo_id = ? ORDER BY COALESCE(c.name_de, c.name)""",
+           WHERE cc.combo_id = ? ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name)""",
         (combo_id,),
     ).fetchall()
     return _coverage_result(pieces)

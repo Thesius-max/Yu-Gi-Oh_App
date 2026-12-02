@@ -9,7 +9,7 @@ import unittest
 
 import yugioh_db as ydb
 
-from tests._support import CardIdsTestCase
+from tests._support import CardIdsTestCase, name_order
 
 
 class LegacyCollectionTests(CardIdsTestCase):
@@ -124,7 +124,7 @@ class CollectionStatsTests(CardIdsTestCase):
         self.assertEqual(by_id[self.unowned_id]["name"], self.display_name(self.unowned_id))
         self.assertEqual(len(rows), ydb.collection_stats(self.db)[1])
         names = [r["name"] for r in rows]
-        self.assertEqual(names, sorted(names))
+        self.assertEqual(names, sorted(names, key=name_order))
 
 
 class CollectionFilterTests(CardIdsTestCase):
@@ -175,7 +175,7 @@ class CollectionFilterTests(CardIdsTestCase):
     def test_sorted_by_display_name(self):
         rows = ydb.list_collection(self.db)
         names = [r["name_de"] or r["name"] for r in rows]
-        self.assertEqual(names, sorted(names))
+        self.assertEqual(names, sorted(names, key=name_order))
 
 
 class PrintTests(CardIdsTestCase):
@@ -198,7 +198,7 @@ class PrintTests(CardIdsTestCase):
             "SELECT COUNT(DISTINCT set_code) FROM card_sets WHERE card_id = ?", (14558127,)))
         self.assertIn("RA01-EN008", codes)
         names = [c["name"].casefold() for c in choices]
-        self.assertEqual(names, sorted(names))
+        self.assertEqual(names, sorted(names, key=name_order))
         self.assertFalse(any("&" in c["name"] and ";" in c["name"] for c in choices))
         tricky = self.scalar("SELECT card_id FROM card_sets WHERE set_name LIKE '%&apos;%' LIMIT 1")
         if tricky is not None:                                       # alte Kartendaten
@@ -264,6 +264,212 @@ class PerCardTests(CardIdsTestCase):
         ydb.remove_collection_card(self.db, cid)
         self.assertEqual(self.count("collection", "card_id = ?", (cid,)), 0)
         self.assertEqual(self.count("collection"), other)
+
+
+class SortOrderTests(CardIdsTestCase):
+    """Deutsche Sortierung: Umlaute wie Grundbuchstaben, Gross/klein egal
+    (frueher byteweise: 'Übelschar' hinter 'Z')."""
+
+    def test_collection_is_alphabetical(self):
+        names = [c["name_de"] or c["name"] for c in ydb.list_collection_cards(self.db)]
+        self.assertEqual(names, sorted(names, key=name_order))
+        firsts = [ydb.name_sort_key(n)[:1] for n in names]
+        self.assertEqual(firsts, sorted(firsts))
+        # Karten mit Umlaut am Anfang stehen nicht mehr am Ende der Liste.
+        last_key = ydb.name_sort_key(names[-1])
+        for n in names:
+            if n[:1] in "ÄÖÜ":
+                self.assertLess(ydb.name_sort_key(n), last_key, n)
+
+    def test_sort_key(self):
+        key = ydb.name_sort_key
+        self.assertEqual(key("Übelschar"), "ubelschar")
+        self.assertEqual(key("Straße"), "strasse")
+        self.assertEqual(key("Élan"), "elan")
+        self.assertEqual(key(None), "")
+        self.assertLess(key("Zündster"), key("Zweiköpfiger"))
+        self.assertLess(key("abc"), key("ABD"))
+        self.assertLess(key("Übel"), key("Vase"))
+
+
+class CollectionClassTests(CardIdsTestCase):
+    def test_classes_split_monsters_by_deck(self):
+        main = ydb.list_collection_cards(self.db, category="main_monster")
+        extra = ydb.list_collection_cards(self.db, category="extra_monster")
+        monsters = ydb.list_collection_cards(self.db, category="monster")
+        self.assertTrue(main and extra)
+        main_ids = {c["card_id"] for c in main}
+        extra_ids = {c["card_id"] for c in extra}
+        self.assertEqual(main_ids | extra_ids, {c["card_id"] for c in monsters})
+        self.assertFalse(main_ids & extra_ids)
+        for c in main:
+            self.assertEqual(c["cls"], "main_monster")
+            self.assertEqual(ydb.deck_zone_for(c["frame_type"], c["type"]), "main")
+        for c in extra:
+            self.assertEqual(c["cls"], "extra_monster")
+            self.assertEqual(ydb.deck_zone_for(c["frame_type"], c["type"]), "extra")
+        by_cls = sum(len(ydb.list_collection_cards(self.db, category=c))
+                     for c in ydb.COLLECTION_CLASS_ORDER)
+        self.assertEqual(by_cls, len(ydb.list_collection_cards(self.db)))
+
+    def test_ritual_is_main_and_sql_matches_python(self):
+        rows = self.query(
+            f"SELECT c.type, c.frame_type, {ydb.card_class_sql('c')} AS cls "
+            "FROM cards c")
+        for r in rows:
+            self.assertEqual(r["cls"], ydb.collection_class(r["type"], r["frame_type"]),
+                             (r["type"], r["frame_type"]))
+        ritual = self.scalar("SELECT id FROM cards WHERE frame_type = 'ritual' LIMIT 1")
+        ydb.add_to_collection(self.db, ritual, 1)
+        main = {c["card_id"] for c in
+                ydb.list_collection_cards(self.db, category="main_monster")}
+        self.assertIn(ritual, main)
+
+    def test_null_frame_type_falls_back_to_typeline(self):
+        self.assertEqual(ydb.collection_class("XYZ Monster", None), "extra_monster")
+        self.assertEqual(ydb.collection_class("Ritual Effect Monster", None),
+                         "main_monster")
+        self.assertEqual(ydb.collection_class("Spell Card", "spell"), "spell")
+        self.assertEqual(ydb.collection_class(None, None), "other")
+
+
+class CollectionSearchTests(CardIdsTestCase):
+    def test_set_code_filter_keeps_all_prints_of_a_card(self):
+        cid = self.unowned_id
+        ydb.add_to_collection(self.db, cid, 2, set_code="ZZ99-DE001", language="DE")
+        ydb.add_to_collection(self.db, cid, 3)                       # ohne Set
+        for text in ("ZZ99-DE001", "zz99-de001", "ZZ99", "zz99-"):
+            cards = ydb.list_collection_cards(self.db, text=text)
+            self.assertEqual([c["card_id"] for c in cards], [cid], text)
+            self.assertEqual(cards[0]["quantity"], 5, text)
+            self.assertEqual(len(cards[0]["prints"]), 2, text)
+
+    def test_set_prefix_from_card_data(self):
+        row = self.query(
+            "SELECT cs.card_id, cs.set_code FROM card_sets cs "
+            "JOIN collection col ON col.card_id = cs.card_id "
+            "WHERE cs.set_code LIKE '%-EN%' LIMIT 1")[0]
+        prefix = row["set_code"].split("-")[0]
+        found = {c["card_id"] for c in
+                 ydb.list_collection_cards(self.db, text=prefix + "-")}
+        self.assertIn(row["card_id"], found)
+        de = ydb.localize_set_code(row["set_code"], "DE")
+        found = {c["card_id"] for c in ydb.list_collection_cards(self.db, text=de)}
+        self.assertIn(row["card_id"], found)
+
+    def test_passcode_and_card_text(self):
+        cid = self.scalar("SELECT card_id FROM collection LIMIT 1")
+        cards = ydb.list_collection_cards(self.db, text=str(cid))
+        self.assertIn(cid, [c["card_id"] for c in cards])
+        word = "friedhof"
+        plain = ydb.list_collection_cards(self.db, text=word)
+        with_text = ydb.list_collection_cards(self.db, text=word, in_text=True)
+        self.assertGreater(len(with_text), len(plain))
+        with ydb._conn(self.db) as conn:
+            expected = conn.execute(
+                "SELECT COUNT(DISTINCT col.card_id) FROM collection col "
+                "JOIN cards c ON c.id = col.card_id WHERE "
+                "casefold(c.name) LIKE ? OR casefold(c.name_de) LIKE ? "
+                "OR casefold(c.desc_de) LIKE ? OR casefold(c.description) LIKE ?",
+                ("%" + word + "%",) * 4).fetchone()[0]
+        self.assertEqual(len(with_text), expected)
+
+    def test_word_without_digit_is_no_set_prefix(self):
+        cards = ydb.list_collection_cards(self.db, text="Ash")
+        self.assertTrue(all("ash" in (c["name"] + (c["name_de"] or "")).casefold()
+                            for c in cards))
+        self.assertTrue(ydb.is_set_code("RA01-DE008"))
+        self.assertFalse(ydb.is_set_code("Ash"))
+
+
+class RarityTests(CardIdsTestCase):
+    def test_rarity_is_part_of_print_identity(self):
+        cid = self.unowned_id
+        a = ydb.add_to_collection(self.db, cid, 1, set_code="RA01-DE001",
+                                  rarity="Secret Rare")
+        b = ydb.add_to_collection(self.db, cid, 1, set_code="RA01-DE001",
+                                  rarity="Ultra Rare")
+        c = ydb.add_to_collection(self.db, cid, 2, set_code="RA01-DE001",
+                                  rarity="Secret Rare")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, c)
+        self.assertEqual(self.count("collection", "card_id = ?", (cid,)), 2)
+        # Seltenheit angleichen -> Drucke werden zusammengefuehrt.
+        kept = ydb.update_collection_print(self.db, b, "RA01-DE001", None,
+                                           rarity="Secret Rare")
+        self.assertEqual(kept, a)
+        self.assertEqual(self.scalar(
+            "SELECT quantity FROM collection WHERE entry_id = ?", (a,)), 4)
+        # Ohne rarity-Argument bleibt die Seltenheit erhalten.
+        ydb.update_collection_print(self.db, a, "RA01-DE001", "DE")
+        self.assertEqual(self.scalar(
+            "SELECT rarity FROM collection WHERE entry_id = ?", (a,)), "Secret Rare")
+
+    def test_label_and_choices(self):
+        cid = self.unowned_id
+        e = ydb.add_to_collection(self.db, cid, 1, set_code="LOB-001", language="EN",
+                                  rarity="Secret Rare", edition="1st")
+        row = [r for r in ydb.list_collection(self.db) if r["entry_id"] == e]
+        self.assertEqual(ydb.print_label(row[0]), "LOB-001 (EN, ScR, 1st)")
+        self.assertEqual(ydb.rarity_short("Unbekannte Rare"), "Unbekannte Rare")
+        row = self.query(
+            "SELECT card_id, set_code FROM card_sets WHERE set_code LIKE '%-EN%' "
+            "GROUP BY card_id, set_code HAVING COUNT(DISTINCT rarity) > 1 LIMIT 1")[0]
+        expected = {r["rarity"] for r in self.query(
+            "SELECT rarity FROM card_sets WHERE card_id = ? AND set_code = ?",
+            (row["card_id"], row["set_code"]))}
+        de = ydb.localize_set_code(row["set_code"], "DE")
+        for code in (row["set_code"], de):
+            self.assertEqual(
+                set(ydb.card_set_rarities(self.db, row["card_id"], code)), expected)
+
+    def test_migration_adds_rarity_column(self):
+        with ydb._conn(self.db) as conn:
+            conn.execute("ALTER TABLE collection DROP COLUMN rarity")
+            conn.commit()
+        ydb.ensure_schema(self.db)
+        cols = {r[1] for r in self.query("PRAGMA table_info(collection)")}
+        self.assertIn("rarity", cols)
+
+
+class SetOverviewTests(CardIdsTestCase):
+    def test_overview_counts(self):
+        sets = ydb.collection_set_overview(self.db)
+        self.assertTrue(sets)
+        owned = {r["card_id"] for r in
+                 self.query("SELECT DISTINCT card_id FROM collection")}
+        s = sets[len(sets) // 2]
+        in_set = {r["card_id"] for r in self.query(
+            "SELECT card_id FROM card_sets WHERE set_code LIKE ?", (s["prefix"] + "-%",))}
+        self.assertEqual(s["total"], len(in_set))
+        self.assertEqual(s["owned"], len(in_set & owned))
+        self.assertAlmostEqual(s["pct"], s["owned"] / s["total"])
+        self.assertTrue(all(x["owned"] > 0 for x in sets))
+        pcts = [x["pct"] for x in sets]
+        self.assertEqual(pcts, sorted(pcts, reverse=True))
+
+    def test_every_set_round_trips_to_collection_filter(self):
+        """Doppelklick in der Set-Uebersicht filtert mit 'KUERZEL-': muss
+        genau die 'owned' Karten liefern -- auch wenn ein Name das Kuerzel
+        enthaelt ('LON-' vs. 'Babylon-…')."""
+        for s in ydb.collection_set_overview(self.db):
+            cards = ydb.list_collection_cards(self.db, text=s["prefix"] + "-")
+            self.assertEqual(len(cards), s["owned"], s["prefix"])
+        self.assertEqual(ydb.list_collection_cards(self.db, text="²"), [])
+
+    def test_owned_print_matches_german_code(self):
+        row = self.query(
+            "SELECT card_id, set_code FROM card_sets "
+            "WHERE set_code LIKE '%-EN%' AND card_id NOT IN "
+            "(SELECT card_id FROM collection) LIMIT 1")[0]
+        prefix = row["set_code"].split("-")[0].upper()
+        before = {s["prefix"]: s for s in ydb.collection_set_overview(self.db)}
+        ydb.add_to_collection(self.db, row["card_id"], 1, language="DE",
+                              set_code=ydb.localize_set_code(row["set_code"], "DE"))
+        after = {s["prefix"]: s for s in ydb.collection_set_overview(self.db)}
+        old = before.get(prefix, {"owned": 0, "owned_print": 0})
+        self.assertEqual(after[prefix]["owned"], old["owned"] + 1)
+        self.assertEqual(after[prefix]["owned_print"], old["owned_print"] + 1)
 
 
 if __name__ == "__main__":

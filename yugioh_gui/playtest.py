@@ -740,7 +740,7 @@ class PlayTestView(QWidget):
         self.combo_next_btn.setEnabled(idx < n - 1)
         names = {cid: ns[0] for cid, ns in self._combo["pieces"]}
         where = [f"{names.get(cid, cid)}: {self._card_location(cid)}"
-                 for cid in sorted(self._mark_ids, key=lambda c: names.get(c, ""))]
+                 for cid in sorted(self._mark_ids, key=lambda c: ydb.name_sort_key(names.get(c, "")))]
         self.combo_where.setText(
             "Wo? " + " · ".join(where) if where
             else "Keine Bausteine im Schritt erkannt (Kurznamen werden nicht markiert).")
@@ -1237,7 +1237,7 @@ class PlayTestView(QWidget):
             return
         pairs = sorted(
             ((self._names.get(c, str(c)), c) for c in me.deck),
-            key=lambda x: x[0],
+            key=lambda x: (ydb.name_sort_key(x[0]), x[0]),
         )
         dlg = _PileDialog(
             "Deck durchsuchen", [p[0] for p in pairs], self,

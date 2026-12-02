@@ -378,15 +378,18 @@ class CardRulingsDialog(QDialog):
 
 class PrintPicker(QWidget):
     """Druck-Auswahl einer Karte: Set (bekannte Drucke aus den Kartendaten,
-    '(ohne Set)' vorne) und Sprache (DE vorbelegt). Bei Deutsch werden die
+    '(ohne Set)' vorne), Seltenheit (die des gewaehlten Sets, '—' = keine
+    Angabe) und Sprache (DE vorbelegt). Bei Deutsch werden die
     englischen API-Codes umgeschrieben (RA01-EN008 -> RA01-DE008); ein
     Sprachwechsel behaelt das gewaehlte Set. Geteilt von DetailPanel und dem
     Drucke-Dialog der Sammlung."""
 
-    def __init__(self, repo: "CardRepository", parent=None):
+    def __init__(self, repo: "CardRepository", parent=None, with_rarity: bool = True):
         super().__init__(parent)
         self.repo = repo
+        self.with_rarity = with_rarity
         self._choices: list[dict] = []
+        self._card_id: int | None = None
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         self.set_cb = QComboBox()
@@ -394,19 +397,33 @@ class PrintPicker(QWidget):
         self.set_cb.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.set_cb.setMinimumContentsLength(12)
+        self.set_cb.currentIndexChanged.connect(self._fill_rarities)
+        self.rarity_cb = QComboBox()
+        self.rarity_cb.setToolTip("Seltenheit des Drucks (aus den Kartendaten des Sets)")
+        self.rarity_cb.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.rarity_cb.setMinimumContentsLength(4)
         self.lang_cb = QComboBox()
         for key, _label in ydb.PRINT_LANGUAGES:
             self.lang_cb.addItem(key, key)
         self.lang_cb.setToolTip("Sprache des Drucks (Set-Code wird angepasst)")
         self.lang_cb.currentIndexChanged.connect(self._on_language)
         lay.addWidget(self.set_cb, stretch=1)
+        # Im DetailPanel ohne Seltenheit: die Detailspalte bestimmt die
+        # Mindestbreite des Hauptfensters mit (Seltenheit dort per "Drucke").
+        if with_rarity:
+            lay.addWidget(self.rarity_cb)
+        else:
+            self.rarity_cb.hide()
         lay.addWidget(self.lang_cb)
         self._fill()
 
     def load(self, card_id: int) -> None:
         """Sets einer (neuen) Karte laden; Auswahl auf '(ohne Set)'."""
+        self._card_id = card_id
         self._choices = ydb.card_set_choices(self.repo.db_path, card_id)
         self._fill()
+        self._fill_rarities()
 
     def _on_language(self, *_a) -> None:
         self._fill(keep=self.set_cb.currentIndex())
@@ -421,9 +438,30 @@ class PrintPicker(QWidget):
         if 0 < keep < self.set_cb.count():
             self.set_cb.setCurrentIndex(keep)
 
-    def values(self) -> tuple[str | None, str | None]:
-        """(Set-Code oder None, Sprache)."""
-        return self.set_cb.currentData(), self.lang_cb.currentData()
+    def _fill_rarities(self, *_a) -> None:
+        """Seltenheiten des gewaehlten Sets; ohne Set keine Auswahl."""
+        keep = self.rarity_cb.currentData()
+        self.rarity_cb.blockSignals(True)
+        self.rarity_cb.clear()
+        self.rarity_cb.addItem("—", None)
+        code = self.set_cb.currentData()
+        if self.with_rarity and self._card_id is not None and code:
+            for rarity in ydb.card_set_rarities(self.repo.db_path, self._card_id, code):
+                self.rarity_cb.addItem(ydb.rarity_short(rarity), rarity)
+                self.rarity_cb.setItemData(self.rarity_cb.count() - 1, rarity,
+                                           Qt.ItemDataRole.ToolTipRole)
+        idx = self.rarity_cb.findData(keep)
+        # Genau eine Seltenheit im Set -> gleich vorwaehlen.
+        if idx < 0 and self.rarity_cb.count() == 2:
+            idx = 1
+        self.rarity_cb.setCurrentIndex(max(idx, 0))
+        self.rarity_cb.setEnabled(self.rarity_cb.count() > 1)
+        self.rarity_cb.blockSignals(False)
+
+    def values(self) -> tuple[str | None, str | None, str | None]:
+        """(Set-Code oder None, Sprache, Seltenheit oder None)."""
+        return (self.set_cb.currentData(), self.lang_cb.currentData(),
+                self.rarity_cb.currentData())
 
 
 class _CardHelpMixin:
@@ -509,7 +547,7 @@ class DetailPanel(_CardHelpMixin, CardImageView, QWidget):
         # die Mindesthoehe des Hauptfensters mit).
         self.coll_box = coll_box = QGroupBox("Sammlung")
         coll_layout = QHBoxLayout(coll_box)
-        self.picker = PrintPicker(repo)
+        self.picker = PrintPicker(repo, with_rarity=False)
         self.set_cb, self.lang_cb = self.picker.set_cb, self.picker.lang_cb
         self.qty = QSpinBox()
         self.qty.setRange(1, 99)
@@ -535,6 +573,7 @@ class DetailPanel(_CardHelpMixin, CardImageView, QWidget):
     def _set_enabled(self, on: bool):
         self.set_cb.setEnabled(on)
         self.lang_cb.setEnabled(on)
+        self.picker.rarity_cb.setEnabled(on and self.picker.rarity_cb.count() > 1)
         self.qty.setEnabled(on)
         self.add_btn.setEnabled(on)
         self.edit_trans_btn.setEnabled(on)
@@ -575,10 +614,10 @@ class DetailPanel(_CardHelpMixin, CardImageView, QWidget):
     def _add_to_collection(self) -> None:
         if self.current_id is None:
             return
-        code, lang = self.picker.values()
+        code, lang, rarity = self.picker.values()
         ydb.add_to_collection(
             self.repo.db_path, self.current_id, self.qty.value(),
-            set_code=code, language=lang,
+            set_code=code, language=lang, rarity=rarity,
         )
         self._update_owned(self.current_id)
 

@@ -28,7 +28,9 @@ from .exporting import (
     resolve_export_path, write_csv_file, write_text_file, write_text_pdf
 )
 from .images import HoverCardPreview, pos_over_item_text
-from .labels import ATTR_DE, CATEGORY_DE, CATEGORY_ORDER, COLLECTION_CARD_ID
+from .labels import (
+    ATTR_DE, COLLECTION_CARD_ID, COLLECTION_CLASS_DE, COLLECTION_CLASS_ORDER, pct,
+)
 from .repository import CardRepository
 from .theme import GROUP_HEADER_BG, GROUP_HEADER_FG, UNTRANSLATED_FG
 
@@ -116,15 +118,47 @@ class _LanguageDelegate(QStyledItemDelegate):
         model.setData(index, editor.currentData() or "", Qt.ItemDataRole.EditRole)
 
 
+class _RarityDelegate(QStyledItemDelegate):
+    """Seltenheit des Drucks: die Seltenheiten der Karte im Set der Zeile
+    (aus den Kartendaten), leer = keine Angabe; eigener Text bleibt
+    moeglich. 'context(row)' liefert (card_id, set_code) der Zeile."""
+
+    def __init__(self, parent, db_path: str, context):
+        super().__init__(parent)
+        self.db_path = db_path
+        self.context = context
+
+    def createEditor(self, parent, option, index):
+        cb = QComboBox(parent)
+        cb.setEditable(True)
+        cb.setFrame(False)
+        card_id, set_code = self.context(index.row())
+        cb.addItem("")
+        for rarity in ydb.card_set_rarities(self.db_path, card_id, set_code):
+            cb.addItem(rarity)
+        return cb
+
+    def setEditorData(self, editor, index):
+        value = index.data(Qt.ItemDataRole.EditRole) or ""
+        idx = editor.findText(value)
+        if idx >= 0:
+            editor.setCurrentIndex(idx)
+        else:
+            editor.setEditText(value)
+
+    def setModelData(self, editor, model, index):
+        model.setData(index, editor.currentText().strip(), Qt.ItemDataRole.EditRole)
+
+
 class CollectionPrintsDialog(QDialog):
-    """Die Drucke einer Karte pflegen: Set, Sprache und Menge je Druck
+    """Die Drucke einer Karte pflegen: Set, Sprache, Seltenheit und Menge je Druck
     (Edition/Zustand/Notiz nur Anzeige), Druck hinzufuegen oder entfernen.
-    Schreibt sofort; aendert ein Set-/Sprachwechsel einen Druck in einen
+    Schreibt sofort; macht ein Set-/Sprach-/Seltenheitswechsel einen Druck zu einem
     vorhandenen, werden beide zusammengefuehrt. 'changed' meldet dem
     Aufrufer, dass die Sammlung neu zu laden ist."""
 
-    COLUMNS = ["Set", "Sprache", "Menge", "Edition", "Zustand", "Notiz"]
-    COL_SET, COL_LANG, COL_QTY = 0, 1, 2
+    COLUMNS = ["Set", "Sprache", "Seltenheit", "Menge", "Edition", "Zustand", "Notiz"]
+    COL_SET, COL_LANG, COL_RARITY, COL_QTY = 0, 1, 2, 3
 
     def __init__(self, repo: CardRepository, card_id: int, parent=None):
         super().__init__(parent)
@@ -134,7 +168,7 @@ class CollectionPrintsDialog(QDialog):
         card = repo.get_card(card_id)
         name = (card["name_de"] or card["name"]) if card else str(card_id)
         self.setWindowTitle(f"Drucke — {name}")
-        self.resize(640, 380)
+        self.resize(760, 380)
         lay = QVBoxLayout(self)
         self.total = QLabel()
         lay.addWidget(self.total)
@@ -151,6 +185,9 @@ class CollectionPrintsDialog(QDialog):
         self.table.setItemDelegateForColumn(
             self.COL_SET, _SetDelegate(self.table, repo.db_path, self._row_context))
         self.table.setItemDelegateForColumn(self.COL_LANG, _LanguageDelegate(self.table))
+        self.table.setItemDelegateForColumn(
+            self.COL_RARITY,
+            _RarityDelegate(self.table, repo.db_path, self._rarity_context))
         self.table.setItemDelegateForColumn(self.COL_QTY, _QuantityDelegate(self.table))
         self.table.horizontalHeader().setSectionResizeMode(
             self.COL_SET, QHeaderView.ResizeMode.Stretch)
@@ -170,7 +207,7 @@ class CollectionPrintsDialog(QDialog):
         lay.addLayout(add_row)
 
         row = QHBoxLayout()
-        hint = QLabel("Doppelklick auf Set, Sprache oder Menge zum Ändern.")
+        hint = QLabel("Doppelklick auf Set, Sprache, Seltenheit oder Menge zum Ändern.")
         hint.setObjectName("HintLabel")
         row.addWidget(hint, stretch=1)
         self.remove_btn = QPushButton("Druck entfernen")
@@ -185,6 +222,9 @@ class CollectionPrintsDialog(QDialog):
     def _row_context(self, row: int):
         return self.card_id, self.table.item(row, self.COL_LANG).text() or None
 
+    def _rarity_context(self, row: int):
+        return self.card_id, self.table.item(row, self.COL_SET).text() or None
+
     def _entry_at(self, row: int):
         item = self.table.item(row, self.COL_SET) if row >= 0 else None
         return item.data(Qt.ItemDataRole.UserRole) if item else None
@@ -198,7 +238,8 @@ class CollectionPrintsDialog(QDialog):
             for p in prints:
                 r = self.table.rowCount()
                 self.table.insertRow(r)
-                cells = [p["set_code"] or "", p["language"] or "", None,
+                cells = [p["set_code"] or "", p["language"] or "",
+                         p["rarity"] or "", None,
                          p["edition"] or "", p["condition"] or "", p["notes"] or ""]
                 for col, value in enumerate(cells):
                     item = QTableWidgetItem()
@@ -235,24 +276,26 @@ class CollectionPrintsDialog(QDialog):
                 self.changed = True
                 QTimer.singleShot(0, lambda: self.reload(entry_id))
             return
-        if item.column() not in (self.COL_SET, self.COL_LANG):
+        if item.column() not in (self.COL_SET, self.COL_LANG, self.COL_RARITY):
             return
         code = self.table.item(row, self.COL_SET).text().strip() or None
         lang = self.table.item(row, self.COL_LANG).text().strip() or None
+        rarity = self.table.item(row, self.COL_RARITY).text().strip() or None
         if item.column() == self.COL_LANG:
             code = ydb.localize_set_code(code, lang)
         elif code and not lang and ydb.localize_set_code(code, "EN") != code:
             lang = "DE"                       # deutscher Code ohne Sprache
-        kept = ydb.update_collection_print(self.repo.db_path, entry_id, code, lang)
+        kept = ydb.update_collection_print(self.repo.db_path, entry_id, code, lang,
+                                           rarity=rarity)
         self.changed = True
         # Nicht im itemChanged-Handler die Tabelle umbauen -- erst danach.
         QTimer.singleShot(0, lambda: self.reload(kept))
 
     def _add_print(self) -> None:
-        code, lang = self.picker.values()
+        code, lang, rarity = self.picker.values()
         entry = ydb.add_to_collection(self.repo.db_path, self.card_id,
                                       self.add_qty.value(), set_code=code,
-                                      language=lang)
+                                      language=lang, rarity=rarity)
         self.changed = True
         self.reload(entry)
 
@@ -268,6 +311,105 @@ class CollectionPrintsDialog(QDialog):
             self.reload()
 
 
+class _SortItem(QTableWidgetItem):
+    """Tabellenzelle, die nach ihrem Sortierwert (UserRole) statt nach dem
+    angezeigten Text sortiert -- '9 %' vor '10 %', Namen nach name_sort_key."""
+
+    def __init__(self, text: str, key):
+        super().__init__(text)
+        self.setData(Qt.ItemDataRole.UserRole, key)
+        self.setFlags(self.flags() & ~Qt.ItemFlag.ItemIsEditable)
+
+    def __lt__(self, other):
+        try:
+            return self.data(Qt.ItemDataRole.UserRole) < other.data(Qt.ItemDataRole.UserRole)
+        except TypeError:
+            return super().__lt__(other)
+
+
+class SetOverviewDialog(QDialog):
+    """Sammlung je Set: Kuerzel, Set-Name, Besitz x/y, Anteil und wie viele
+    davon als Druck genau dieses Sets erfasst sind. Spaltenkoepfe sortieren;
+    Doppelklick (oder 'Sammlung zeigen') waehlt das Set -> 'chosen' (Kuerzel)
+    und der Aufrufer filtert die Sammlung darauf."""
+
+    COLUMNS = ["Set", "Name", "Besitz", "Anteil", "Druck aus dem Set"]
+
+    def __init__(self, repo: CardRepository, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Sammlung je Set")
+        self.resize(720, 520)
+        self.chosen: str | None = None
+        self._sets = ydb.collection_set_overview(repo.db_path)
+        lay = QVBoxLayout(self)
+        info = QLabel(
+            f"{len(self._sets)} Sets mit mindestens einer eigenen Karte. "
+            "„Besitz“ zählt Karten des Sets, die du in irgendeinem Druck hast; "
+            "„Druck aus dem Set“ nur erfasste Drucke genau dieses Sets.")
+        info.setWordWrap(True)
+        info.setObjectName("HintLabel")
+        lay.addWidget(info)
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Set oder Kürzel filtern …")
+        self.filter.textChanged.connect(self._apply_filter)
+        lay.addWidget(self.filter)
+        self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for col, width in ((0, 80), (2, 80), (3, 70), (4, 120)):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            self.table.setColumnWidth(col, width)
+        self.table.cellDoubleClicked.connect(lambda r, _c: self._choose(r))
+        lay.addWidget(self.table, stretch=1)
+        row = QHBoxLayout()
+        row.addStretch()
+        show_btn = QPushButton("Sammlung zeigen")
+        show_btn.clicked.connect(lambda: self._choose(self.table.currentRow()))
+        close = QPushButton("Schließen")
+        close.clicked.connect(self.reject)
+        row.addWidget(show_btn)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self._fill()
+
+    def _fill(self) -> None:
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(len(self._sets))
+        for r, s in enumerate(self._sets):
+            cells = (
+                _SortItem(s["prefix"], s["prefix"]),
+                _SortItem(s["name"], ydb.name_sort_key(s["name"])),
+                _SortItem(f"{s['owned']}/{s['total']}", (s["owned"], s["total"])),
+                _SortItem(pct(s["pct"]), s["pct"]),
+                _SortItem(str(s["owned_print"]), s["owned_print"]),
+            )
+            for col, item in enumerate(cells):
+                self.table.setItem(r, col, item)
+        # Sortierung erst nach dem Fuellen einschalten (sonst sortiert jede
+        # setItem-Zeile neu); Start: Anteil absteigend wie die Datenschicht.
+        self.table.horizontalHeader().setSortIndicator(3, Qt.SortOrder.DescendingOrder)
+        self.table.setSortingEnabled(True)
+        self.table.horizontalHeader().setSortIndicatorShown(True)
+
+    def _apply_filter(self, text: str) -> None:
+        needle = text.strip().casefold()
+        for r in range(self.table.rowCount()):
+            hay = (self.table.item(r, 0).text() + " " + self.table.item(r, 1).text()).casefold()
+            self.table.setRowHidden(r, bool(needle) and needle not in hay)
+
+    def _choose(self, row: int) -> None:
+        if row < 0 or self.table.item(row, 0) is None:
+            return
+        self.chosen = self.table.item(row, 0).text()
+        self.accept()
+
+
 class CollectionView(QWidget):
     COLUMNS = ["Name", "Menge", "Drucke"]
     COL_QTY, COL_PRINTS = 1, 2
@@ -280,14 +422,23 @@ class CollectionView(QWidget):
 
         toolbar = QHBoxLayout()
         self.summary = QLabel("")
+        # Umbrechen statt die Mindestbreite des Fensters zu bestimmen.
+        self.summary.setWordWrap(True)
         refresh_btn = QPushButton("Aktualisieren")
         refresh_btn.clicked.connect(self.refresh)
         export_btn = QPushButton("Exportieren…")
         export_btn.clicked.connect(self._export)
+        self.reset_btn = QPushButton("Zurücksetzen")
+        self.reset_btn.setToolTip("Alle Filter der Sammlung leeren")
+        self.reset_btn.clicked.connect(self.reset_filters)
+        sets_btn = QPushButton("Sets…")
+        sets_btn.setToolTip("Sammlung je Set: wie viele Karten eines Sets du besitzt")
+        sets_btn.clicked.connect(self.open_set_overview)
         self.remove_btn = QPushButton("Ausgewählte Karte entfernen")
         self.remove_btn.clicked.connect(self._remove_selected)
-        toolbar.addWidget(self.summary)
-        toolbar.addStretch()
+        toolbar.addWidget(self.summary, stretch=1)
+        toolbar.addWidget(self.reset_btn)
+        toolbar.addWidget(sets_btn)
         toolbar.addWidget(export_btn)
         toolbar.addWidget(refresh_btn)
         toolbar.addWidget(self.remove_btn)
@@ -296,7 +447,11 @@ class CollectionView(QWidget):
         # Werte, die im Bestand tatsaechlich vorkommen.
         filters = QHBoxLayout()
         self.filter_text = QLineEdit()
-        self.filter_text.setPlaceholderText("Name filtern …")
+        self.filter_text.setPlaceholderText("Name, Set-Nr. oder Passcode …")
+        self.filter_text.setMinimumWidth(160)
+        self.filter_text.setToolTip(
+            "Findet Kartennamen (deutsch/englisch), Passcodes, Set-Nummern "
+            "(RA01-DE008) und Set-Kürzel (RA01 oder LOB-).")
         self._filter_timer = QTimer(self)
         self._filter_timer.setSingleShot(True)
         self._filter_timer.setInterval(250)
@@ -308,9 +463,22 @@ class CollectionView(QWidget):
         for cb in (self.filter_cat, self.filter_attr, self.filter_arch):
             cb.addItem("(alle)", None)
             cb.currentIndexChanged.connect(self._apply_filters)
-        for cat in CATEGORY_ORDER:
-            self.filter_cat.addItem(CATEGORY_DE[cat], cat)
+        # Archetyp-/Attribut-Listen nicht auf den laengsten Eintrag
+        # aufziehen (die Filterzeile bestimmt die Mindestbreite des Fensters
+        # mit); die aufgeklappte Liste zeigt die vollen Namen.
+        for cb, chars in ((self.filter_cat, 10), (self.filter_attr, 8),
+                          (self.filter_arch, 12)):
+            cb.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(chars)
+        self.filter_cat.addItem("Monster (alle)", "monster")
+        for cat in COLLECTION_CLASS_ORDER:
+            self.filter_cat.addItem(COLLECTION_CLASS_DE[cat], cat)
+        self.filter_in_text = QCheckBox("auch Kartentext")
+        self.filter_in_text.setToolTip("Den Suchtext auch im Effekttext suchen")
+        self.filter_in_text.toggled.connect(self._apply_filters)
         filters.addWidget(self.filter_text, stretch=1)
+        filters.addWidget(self.filter_in_text)
         filters.addWidget(QLabel("Klasse:"))
         filters.addWidget(self.filter_cat)
         filters.addWidget(QLabel("Attribut:"))
@@ -467,15 +635,17 @@ class CollectionView(QWidget):
             attribute=self.filter_attr.currentData(),
             archetype=self.filter_arch.currentData(),
             untranslated_only=self.filter_untranslated.isChecked(),
+            in_text=self.filter_in_text.isChecked(),
         )
         # Auswahl + Scrollposition ueber den Neuaufbau retten (z.B. nach
         # einer DE-Uebersetzung im Detail-Pop-up).
         keep_card = self._card_id_at(self.table.currentRow())
         keep_scroll = self.table.verticalScrollBar().value()
-        # Nach Kartenklasse bucketn; Reihenfolge je Gruppe bleibt (Name).
-        buckets: dict[str, list] = {c: [] for c in CATEGORY_ORDER}
+        # Nach Klasse bucketn (Monster getrennt nach Main-/Extra-Deck);
+        # Reihenfolge je Gruppe bleibt alphabetisch (aus der Datenschicht).
+        buckets: dict[str, list] = {c: [] for c in COLLECTION_CLASS_ORDER}
         for card in cards:
-            buckets[ydb.card_category(card["type"])].append(card)
+            buckets[card["cls"]].append(card)
         self.table.setUpdatesEnabled(False)
         # Befuellen ohne itemChanged-Signale -- sonst feuert jede Mengen-Zelle
         # beim Aufbau und schriebe in die DB zurueck.
@@ -483,12 +653,12 @@ class CollectionView(QWidget):
         self.table.clearSpans()
         self.table.setRowCount(0)
         try:
-            for cat in CATEGORY_ORDER:
+            for cat in COLLECTION_CLASS_ORDER:
                 group = buckets[cat]
                 if not group:
                     continue
                 self._add_header_row(
-                    CATEGORY_DE[cat], sum(card["quantity"] for card in group)
+                    COLLECTION_CLASS_DE[cat], sum(card["quantity"] for card in group)
                 )
                 for card in group:
                     self._add_data_row(card)
@@ -659,6 +829,42 @@ class CollectionView(QWidget):
             or self.filter_untranslated.isChecked()
         )
 
+    def reset_filters(self) -> None:
+        """Alle Filter leeren -- Signale geblockt, danach genau ein Neuaufbau."""
+        widgets = (self.filter_text, self.filter_cat, self.filter_attr,
+                   self.filter_arch, self.filter_untranslated, self.filter_in_text)
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            self._filter_timer.stop()
+            self.filter_text.clear()
+            for cb in (self.filter_cat, self.filter_attr, self.filter_arch):
+                cb.setCurrentIndex(0)
+            self.filter_untranslated.setChecked(False)
+            self.filter_in_text.setChecked(False)
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+        self._apply_filters()
+
+    def show_set(self, prefix: str) -> None:
+        """Sammlung auf ein Set eingrenzen (aus der Set-Uebersicht)."""
+        self.reset_filters()
+        self._filter_timer.stop()
+        self.filter_text.blockSignals(True)
+        self.filter_text.setText(f"{prefix}-")
+        self.filter_text.blockSignals(False)
+        self._apply_filters()
+
+    def open_set_overview(self) -> None:
+        """Dialog 'Sammlung je Set'; Doppelklick auf ein Set filtert danach."""
+        if not self.repo.exists():
+            return
+        dlg = SetOverviewDialog(self.repo, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.chosen:
+            self.show_set(dlg.chosen)
+        dlg.deleteLater()
+
     def _export(self) -> None:
         """Sammlung exportieren -- als .txt/.pdf, Markdown (.md) oder CSV fuer
         Excel (.csv), immer ohne Effekttexte (die gibt es nur im Deck-Export).
@@ -688,6 +894,7 @@ class CollectionView(QWidget):
             attribute=self.filter_attr.currentData(),
             archetype=self.filter_arch.currentData(),
             untranslated_only=self.filter_untranslated.isChecked(),
+            in_text=self.filter_in_text.isChecked(),
         )
         try:
             if ext == ".md":

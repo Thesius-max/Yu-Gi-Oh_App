@@ -18,7 +18,7 @@ from typing import Iterable, Optional
 
 from .combos import COMBO_ROLES, deck_role_summary
 from .decks import MAX_COPIES, deck_counts
-from .schema import _conn
+from .schema import _conn, name_sort_key
 
 
 # ---------------------------------------------------------------------------
@@ -228,7 +228,7 @@ def deck_main_cards(db_path: str, deck_id: int) -> list[dict]:
                       dc.quantity AS copies
                FROM deck_cards dc JOIN cards c ON c.id = dc.card_id
                WHERE dc.deck_id = ? AND dc.zone = 'main'
-               ORDER BY name""",
+               ORDER BY sortkey(COALESCE(c.name_de, c.name)), name""",
             (deck_id,),
         ).fetchall()
         role_rows = conn.execute(
@@ -358,7 +358,7 @@ def simulate_opening_hands(
             if not handtraps.isdisjoint(present):
                 with_handtrap += 1
         elif len(bricks) < _BRICK_EXAMPLES:
-            bricks.append(sorted(names[c] for c in hand))
+            bricks.append(sorted((names[c] for c in hand), key=name_sort_key))
     result.update({
         "n": n,
         "p_any_line": any_line / n,
@@ -368,7 +368,7 @@ def simulate_opening_hands(
         "lines": sorted(
             ({"combo_id": ln["combo_id"], "name": ln["name"], "boss": ln["boss"],
               "p": hits[i] / n} for i, ln in enumerate(lines)),
-            key=lambda x: (-x["p"], x["name"].casefold()),
+            key=lambda x: (-x["p"], name_sort_key(x["name"])),
         ),
         "brick_examples": bricks,
     })
@@ -566,7 +566,7 @@ def deck_suggestions(db_path: str, deck_id: int, limit: int = 15) -> dict:
             reasons.setdefault(c, []).append({
                 "combo_id": combo_id,
                 "combo_name": combo_names[combo_id],
-                "with": sorted(names.get(d, str(d)) for d in overlap),
+                "with": sorted((names.get(d, str(d)) for d in overlap), key=name_sort_key),
             })
 
     # Adjazenz fuer den Zwei-Hop-Anteil (Brueckenkarten).
@@ -633,7 +633,7 @@ def deck_suggestions(db_path: str, deck_id: int, limit: int = 15) -> dict:
             "corpus": links,
             "corpus_total": corpus_total,
         })
-    suggestions.sort(key=lambda s: (-s["score"], s["name"]))
+    suggestions.sort(key=lambda s: (-s["score"], name_sort_key(s["name"]), s["name"]))
 
     summary = deck_role_summary(db_path, deck_id)
     role_copies = {

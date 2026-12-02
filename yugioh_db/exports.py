@@ -18,7 +18,9 @@ import sqlite3
 from typing import Optional
 
 from .analysis import deck_consistency
-from .cards import card_category
+from .cards import (
+    COLLECTION_CLASS_LABEL, COLLECTION_CLASS_ORDER, card_category, collection_class,
+)
 from .collection import list_collection_cards, prints_summary
 from .combos import (
     COMBO_ROLES, ROLE_LABEL, combo_cards, combo_coverage, combo_steps,
@@ -29,7 +31,7 @@ from .decks import (
     side_plan_check,
 )
 from .rulings import list_card_rulings
-from .schema import _conn
+from .schema import _conn, name_sort_key
 
 
 def export_deck_combos_text(db_path: str, deck_id: int) -> str:
@@ -149,19 +151,22 @@ _EXPORT_CATEGORY_DE = {
     "trap": "Falle", "other": "Sonstige",
 }
 _EXPORT_CATEGORY_ORDER = ("monster", "spell", "trap", "other")
+# Filter-Notiz der Sammlung kennt zusaetzlich die Main-/Extra-Klassen.
+_FILTER_CATEGORY_DE = {**_EXPORT_CATEGORY_DE, "monster": "Monster (alle)",
+                       **COLLECTION_CLASS_LABEL}
 
 
 def _export_filter_note(
     text: Optional[str], category: Optional[str],
     attribute: Optional[str], archetype: Optional[str],
-    untranslated_only: bool = False,
+    untranslated_only: bool = False, in_text: bool = False,
 ) -> str:
     """Kurzbeschreibung der aktiven Sammlungs-Filter (leer = keine)."""
     parts = []
     if text and text.strip():
-        parts.append(f"Name~„{text.strip()}“")
+        parts.append(f"Suche~„{text.strip()}“" + (" (+ Kartentext)" if in_text else ""))
     if category:
-        parts.append("Klasse=" + _EXPORT_CATEGORY_DE.get(category, category))
+        parts.append("Klasse=" + _FILTER_CATEGORY_DE.get(category, category))
     if attribute:
         parts.append(f"Attribut={attribute}")
     if archetype:
@@ -304,7 +309,7 @@ def _card_csv_cells(cid: int, d: Optional[sqlite3.Row]) -> list:
         return "" if v is None else v
     return [
         d["name"], d["name_en"], cid,
-        _EXPORT_CATEGORY_DE.get(card_category(d["type"]), ""),
+        COLLECTION_CLASS_LABEL.get(collection_class(d["type"], d["frame_type"]), ""),
         d["type"] or "", d["attribute"] or "", d["race"] or "",
         num(d["level"]) if is_monster and d["link_value"] is None else "",
         num(d["link_value"]),
@@ -332,7 +337,7 @@ def _card_notes(card: dict) -> str:
 def export_collection_text(
     db_path: str, text: Optional[str] = None, category: Optional[str] = None,
     attribute: Optional[str] = None, archetype: Optional[str] = None,
-    untranslated_only: bool = False,
+    untranslated_only: bool = False, in_text: bool = False,
 ) -> str:
     """Sammlung als lesbarer Text -- **eine Zeile je Karte** mit Gesamtmenge
     und Aufschluesselung nach Drucken, gruppiert nach Kartenklasse.
@@ -340,10 +345,10 @@ def export_collection_text(
     ist es die gesamte Sammlung."""
     cards = list_collection_cards(
         db_path, text, category, attribute, archetype,
-        untranslated_only=untranslated_only,
+        untranslated_only=untranslated_only, in_text=in_text,
     )
     note = _export_filter_note(
-        text, category, attribute, archetype, untranslated_only
+        text, category, attribute, archetype, untranslated_only, in_text
     )
     total = sum(c["quantity"] for c in cards)
     n_prints = sum(len(c["prints"]) for c in cards)
@@ -355,13 +360,13 @@ def export_collection_text(
     ]
     by_cat: dict[str, list[dict]] = {}
     for c in cards:
-        by_cat.setdefault(card_category(c["type"]), []).append(c)
-    for cat in _EXPORT_CATEGORY_ORDER:
+        by_cat.setdefault(c["cls"], []).append(c)
+    for cat in COLLECTION_CLASS_ORDER:
         group = by_cat.get(cat)
         if not group:
             continue
         cat_total = sum(c["quantity"] for c in group)
-        out += ["", f"== {_EXPORT_CATEGORY_DE[cat]} ({cat_total}) =="]
+        out += ["", f"== {COLLECTION_CLASS_LABEL[cat]} ({cat_total}) =="]
         for c in group:
             name = c["name_de"] or c["name"]
             summary = prints_summary(c["prints"])
@@ -375,18 +380,18 @@ def export_collection_text(
 def export_collection_markdown(
     db_path: str, text: Optional[str] = None, category: Optional[str] = None,
     attribute: Optional[str] = None, archetype: Optional[str] = None,
-    untranslated_only: bool = False,
+    untranslated_only: bool = False, in_text: bool = False,
 ) -> str:
     """Sammlung als Markdown-Bestandsliste: je Karte Gesamtmenge, Typzeile,
     Archetyp und Drucke -- bewusst **ohne Effekttext** (Effekttexte gibt es
     nur im Deck-Export). Gleiche Filter wie die Sammlungs-Ansicht."""
     cards = list_collection_cards(
         db_path, text, category, attribute, archetype,
-        untranslated_only=untranslated_only,
+        untranslated_only=untranslated_only, in_text=in_text,
     )
     details = _card_details(db_path, [c["card_id"] for c in cards])
     note = _export_filter_note(
-        text, category, attribute, archetype, untranslated_only
+        text, category, attribute, archetype, untranslated_only, in_text
     )
     lines = [
         "# Yu-Gi-Oh!-Sammlung" + (f" — {note}" if note else ""),
@@ -400,13 +405,12 @@ def export_collection_markdown(
     ]
     by_cat: dict[str, list[dict]] = {}
     for c in cards:
-        d = details.get(c["card_id"])
-        by_cat.setdefault(card_category(d["type"] if d else None), []).append(c)
-    for cat in _EXPORT_CATEGORY_ORDER:
+        by_cat.setdefault(c["cls"], []).append(c)
+    for cat in COLLECTION_CLASS_ORDER:
         group = by_cat.get(cat)
         if not group:
             continue
-        lines += ["", f"## {_EXPORT_CATEGORY_DE[cat]} ({len(group)})", ""]
+        lines += ["", f"## {COLLECTION_CLASS_LABEL[cat]} ({len(group)})", ""]
         for c in group:
             block = _card_md_block(details.get(c["card_id"]), f"{c['quantity']}x ",
                                    with_text=False)
@@ -420,14 +424,14 @@ def export_collection_markdown(
 def export_collection_csv(
     db_path: str, text: Optional[str] = None, category: Optional[str] = None,
     attribute: Optional[str] = None, archetype: Optional[str] = None,
-    untranslated_only: bool = False,
+    untranslated_only: bool = False, in_text: bool = False,
 ) -> str:
     """Sammlung als CSV (Semikolon, fuer Excel): **eine Zeile je Karte**
     mit Gesamtmenge, Kartendaten, Drucken (Aufschluesselung) und Notizen --
     ohne Effekttext. Gleiche Filter wie die Sammlungs-Ansicht."""
     cards = list_collection_cards(
         db_path, text, category, attribute, archetype,
-        untranslated_only=untranslated_only,
+        untranslated_only=untranslated_only, in_text=in_text,
     )
     details = _card_details(db_path, [c["card_id"] for c in cards])
     header = ("Anzahl",) + _CARD_COLUMNS + ("Drucke", "Notizen")
@@ -474,8 +478,9 @@ def _side_plan_summaries(db_path: str, deck_id: int) -> list[dict]:
 
     def listing(cards: dict[int, int]) -> str:
         names = sorted(
-            (details[c]["name"] if c in details else str(c), n)
-            for c, n in cards.items())
+            ((details[c]["name"] if c in details else str(c), n)
+             for c, n in cards.items()),
+            key=lambda x: (name_sort_key(x[0]), x[0]))
         return ", ".join(f"{n}x {name}" for name, n in names) or "—"
 
     return [{

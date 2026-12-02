@@ -65,6 +65,10 @@ CATEGORY_DE: dict[str, str] = {
     "other":   "Sonstige",
 }
 CATEGORY_ORDER = ("monster", "spell", "trap", "other")
+# Feinere Klassen der Sammlung (Monster nach Main-/Extra-Deck getrennt);
+# Quelle der Wahrheit liegt in der Datenschicht.
+COLLECTION_CLASS_DE = ydb.COLLECTION_CLASS_LABEL
+COLLECTION_CLASS_ORDER = ydb.COLLECTION_CLASS_ORDER
 
 
 # Anzeigenamen der Baustein-Rollen (die Begriffe sind im deutschen

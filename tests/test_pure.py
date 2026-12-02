@@ -306,7 +306,7 @@ class HelperTests(unittest.TestCase):
         note = _export_filter_note(" Drache ", "spell", "DARK", "Albaz", True)
         self.assertEqual(
             note,
-            "Name~„Drache“ · Klasse=Zauber · Attribut=DARK · Archetyp=Albaz"
+            "Suche~„Drache“ · Klasse=Zauber · Attribut=DARK · Archetyp=Albaz"
             " · nur unübersetzte",
         )
 

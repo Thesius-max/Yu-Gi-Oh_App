@@ -16,7 +16,7 @@ from unittest import mock
 import yugioh_db as ydb
 from yugioh_db import analysis
 
-from tests._support import CardIdsTestCase
+from tests._support import CardIdsTestCase, name_order
 
 
 class LegacyAnalysisTests(CardIdsTestCase):
@@ -240,7 +240,7 @@ class RoleCopiesTests(CardIdsTestCase):
         deck, (a, b, *_rest) = self._deck()
         cards = ydb.deck_main_cards(self.db, deck)
         names = [c["name"] for c in cards]
-        self.assertEqual(names, sorted(names))
+        self.assertEqual(names, sorted(names, key=name_order))
         roles = {c["card_id"]: c["roles"] for c in cards}
         self.assertEqual(roles[a], ["starter"])
         self.assertEqual(roles[b], ["extender", "starter"])

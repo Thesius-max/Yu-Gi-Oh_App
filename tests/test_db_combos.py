@@ -10,7 +10,7 @@ import unittest
 
 import yugioh_db as ydb
 
-from tests._support import CardIdsTestCase
+from tests._support import CardIdsTestCase, name_order
 
 
 class LegacyComboTests(CardIdsTestCase):
@@ -258,7 +258,7 @@ class ComboCrudTests(CardIdsTestCase):
         self.assertEqual({p["card_id"]: p["name"] for p in pieces},
                          {cid: self.display_name(cid) for cid in ids})
         names = [p["name"] for p in pieces]
-        self.assertEqual(names, sorted(names))
+        self.assertEqual(names, sorted(names, key=name_order))
 
     def test_steps_replace_and_keep_order(self):
         combo = ydb.create_combo(self.db, "K")

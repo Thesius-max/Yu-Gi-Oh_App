@@ -81,14 +81,15 @@ class CollectionExportTests(CardIdsTestCase):
                                    f"gesamt · {entries} Druck(e)")
         # Eine Zeile je KARTE, Gruppen-Summen ergeben das Gesamt.
         self.assertEqual(sum(1 for l in lines if re.match(r"  \d+x ", l)), unique)
-        group_sum = sum(int(m) for m in re.findall(r"^== \w+ \((\d+)\) ==$", text, re.M))
+        group_sum = sum(int(m) for m in re.findall(r"^== [\w-]+ \((\d+)\) ==$", text, re.M))
         self.assertEqual(group_sum, total)
         self.assertTrue(text.endswith("\n"))
 
     def test_groups_in_fixed_order(self):
         text = ydb.export_collection_text(self.db)
-        heads = re.findall(r"^== (\w+) \(", text, re.M)
-        order = ["Monster", "Zauber", "Falle", "Sonstige"]
+        heads = re.findall(r"^== ([\w-]+) \(", text, re.M)
+        order = ["Main-Deck-Monster", "Extra-Deck-Monster", "Zauber", "Falle",
+                 "Sonstige"]
         self.assertEqual(heads, [h for h in order if h in heads])
 
     def test_print_details_and_notes_in_line(self):
@@ -123,7 +124,7 @@ class CollectionExportTests(CardIdsTestCase):
         spells = {r["card_id"] for r in ydb.list_collection(self.db, category="spell")}
         self.assertEqual(md.count("\n### "), len(spells))
         self.assertIn(f"## Zauber ({len(spells)})", md)
-        self.assertNotIn("## Monster", md)
+        self.assertNotIn("-Deck-Monster", md)
 
     def test_markdown_has_no_effect_texts(self):
         md = ydb.export_collection_markdown(self.db)

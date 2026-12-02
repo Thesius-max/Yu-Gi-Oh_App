@@ -949,9 +949,10 @@ class DeckView(QWidget):
             return c["plus"][5]["starter"] - base5["starter"]
 
         def sort_key(c):
+            name = (ydb.name_sort_key(c["name"]), c["name"])
             if c["plus"] is None:
-                return (1, 0.0, c["name"])
-            return (0, -gain(c), c["name"])
+                return (1, 0.0, name)
+            return (0, -gain(c), name)
 
         for c in sorted(res["cards"], key=sort_key):
             roles = " [" + ", ".join(ROLE_DE[r] for r in c["roles"]) + "]" \

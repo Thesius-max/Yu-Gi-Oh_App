@@ -747,10 +747,120 @@ class CollectionViewTests(_ViewTestCase):
         self.assertEqual(view.summary.text(),
                          f"{unique} verschiedene Karten  ·  {total} Karten gesamt  ·  "
                          f"{entries} Drucke  ·  {untranslated} ohne deutsche Übersetzung")
-        self.assertTrue(view.table.item(0, 0).text().startswith("Monster  ("))
+        self.assertTrue(view.table.item(0, 0).text().startswith("Main-Deck-Monster  ("))
         self.assertEqual(view.filter_attr.itemData(0), None)
         self.assertEqual(view.filter_attr.count() - 1,
                          len(ydb.collection_distinct(self.db, "attribute")))
+
+    def test_groups_split_main_and_extra_monsters(self):
+        view = self.track(CollectionView(self.repo))
+        heads = [view.table.item(r, 0).text().rsplit("  (", 1)[0]
+                 for r in range(view.table.rowCount()) if view._card_id_at(r) is None]
+        self.assertEqual(heads[:2], ["Main-Deck-Monster", "Extra-Deck-Monster"])
+        # Jede Gruppe alphabetisch; Karten der Extra-Gruppe sind Extra-Monster.
+        group, rows_by = None, {}
+        for r in range(view.table.rowCount()):
+            if view._card_id_at(r) is None:
+                group = view.table.item(r, 0).text().rsplit("  (", 1)[0]
+            else:
+                rows_by.setdefault(group, []).append(view.table.item(r, 0).text())
+        from tests._support import name_order
+        for names in rows_by.values():
+            self.assertEqual(names, sorted(names, key=name_order))
+        extra = {c["name_de"] or c["name"] for c in
+                 ydb.list_collection_cards(self.db, category="extra_monster")}
+        self.assertEqual(set(rows_by["Extra-Deck-Monster"]), extra)
+        # Klasse-Filter kennt beide Monster-Gruppen und "alle Monster".
+        data = [view.filter_cat.itemData(i) for i in range(view.filter_cat.count())]
+        self.assertEqual(data[:4], [None, "monster", "main_monster", "extra_monster"])
+        view.filter_cat.setCurrentIndex(data.index("extra_monster"))
+        self.assertEqual(len(self._data_rows(view)), len(extra))
+
+    def test_reset_and_text_search_options(self):
+        view = self.track(CollectionView(self.repo))
+        all_rows = len(self._data_rows(view))
+        view.filter_text.setText("friedhof")
+        view.filter_in_text.setChecked(True)
+        view._apply_filters()
+        with_text = len(self._data_rows(view))
+        self.assertEqual(with_text, len(ydb.list_collection_cards(
+            self.db, text="friedhof", in_text=True)))
+        view.filter_cat.setCurrentIndex(view.filter_cat.findData("spell"))
+        view.filter_untranslated.setChecked(True)
+        calls = []
+        orig = view._apply_filters
+        view._apply_filters = lambda: (calls.append(1), orig())[1]
+        view.reset_filters()
+        self.assertEqual(calls, [1])                 # genau ein Neuaufbau
+        self.assertEqual(view.filter_text.text(), "")
+        self.assertFalse(view.filter_in_text.isChecked())
+        self.assertFalse(view.filter_untranslated.isChecked())
+        self.assertIsNone(view.filter_cat.currentData())
+        self.assertEqual(len(self._data_rows(view)), all_rows)
+
+    def test_set_overview_dialog_filters_collection(self):
+        from yugioh_gui.collection import SetOverviewDialog
+        dlg = self.track(SetOverviewDialog(self.repo))
+        sets = ydb.collection_set_overview(self.db)
+        self.assertEqual(dlg.table.rowCount(), len(sets))
+        # Sortieren per Kopf: Anteil numerisch (nicht als Text).
+        dlg.table.sortItems(3, Qt.SortOrder.AscendingOrder)
+        values = [dlg.table.item(r, 3).data(Qt.ItemDataRole.UserRole)
+                  for r in range(dlg.table.rowCount())]
+        self.assertEqual(values, sorted(values))
+        prefix = sets[0]["prefix"]
+        dlg.filter.setText(prefix)
+        visible = [r for r in range(dlg.table.rowCount()) if not dlg.table.isRowHidden(r)]
+        self.assertTrue(visible)
+        row = next(r for r in visible if dlg.table.item(r, 0).text() == prefix)
+        dlg._choose(row)
+        self.assertEqual(dlg.chosen, prefix)
+        # Uebernahme in die Sammlung: Filter auf das Set-Kuerzel.
+        view = self.track(CollectionView(self.repo))
+        view.show_set(prefix)
+        self.assertEqual(view.filter_text.text(), prefix + "-")
+        shown = {view._card_id_at(r) for r in self._data_rows(view)}
+        self.assertEqual(shown, {c["card_id"] for c in
+                                 ydb.list_collection_cards(self.db, text=prefix + "-")})
+        self.assertEqual(len(shown), sets[0]["owned"])
+
+    def test_prints_dialog_rarity(self):
+        from yugioh_gui.collection import CollectionPrintsDialog
+        from tests._support import pump
+        row = self.query(
+            "SELECT cs.card_id, cs.set_code FROM card_sets cs WHERE cs.set_code LIKE '%-EN%' "
+            "AND cs.card_id NOT IN (SELECT card_id FROM collection) "
+            "GROUP BY cs.card_id, cs.set_code HAVING COUNT(DISTINCT cs.rarity) > 1 LIMIT 1")[0]
+        cid, en_code = row["card_id"], row["set_code"]
+        de_code = ydb.localize_set_code(en_code, "DE")
+        rarities = ydb.card_set_rarities(self.db, cid, en_code)
+        a = ydb.add_to_collection(self.db, cid, 1, set_code=de_code, language="DE")
+        dlg = self.track(CollectionPrintsDialog(self.repo, cid))
+        delegate = dlg.table.itemDelegateForColumn(dlg.COL_RARITY)
+        editor = delegate.createEditor(dlg.table, None,
+                                       dlg.table.model().index(0, dlg.COL_RARITY))
+        self.assertEqual([editor.itemText(i) for i in range(1, editor.count())], rarities)
+        editor.deleteLater()
+        dlg.table.item(0, dlg.COL_RARITY).setData(Qt.ItemDataRole.EditRole, rarities[0])
+        pump()
+        self.assertEqual(self.scalar("SELECT rarity FROM collection WHERE entry_id = ?",
+                                     (a,)), rarities[0])
+        # Picker: Set waehlen -> Seltenheiten des Sets; Hinzufuegen mit Seltenheit.
+        picker = dlg.picker
+        picker.lang_cb.setCurrentIndex(picker.lang_cb.findData("DE"))
+        picker.set_cb.setCurrentIndex(picker.set_cb.findData(de_code))
+        self.assertEqual([picker.rarity_cb.itemData(i)
+                          for i in range(1, picker.rarity_cb.count())], rarities)
+        picker.rarity_cb.setCurrentIndex(2)
+        self.assertEqual(picker.values(), (de_code, "DE", rarities[1]))
+        dlg._add_print()
+        self.assertEqual(dlg.table.rowCount(), 2)
+        self.assertEqual(self.scalar(
+            "SELECT COUNT(*) FROM collection WHERE card_id = ? AND rarity = ?",
+            (cid, rarities[1])), 1)
+        picker.set_cb.setCurrentIndex(0)                 # ohne Set -> keine Auswahl
+        self.assertFalse(picker.rarity_cb.isEnabled())
+        self.assertIsNone(picker.values()[2])
 
     def test_text_and_untranslated_filters(self):
         view = self.track(CollectionView(self.repo))

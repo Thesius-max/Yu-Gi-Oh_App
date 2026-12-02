@@ -22,7 +22,9 @@ from unittest import mock
 import yugioh_db as ydb
 from yugioh_db import api
 
-from tests._support import HAS_QT, QtTestCase, api_payload_from_db, pump, remove_tree
+from tests._support import (
+    HAS_QT, QtTestCase, api_payload_from_db, name_order, pump, remove_tree,
+)
 
 if HAS_QT:
     from PySide6.QtCore import QCoreApplication, QSettings, Qt
@@ -291,7 +293,7 @@ class SearchCollectionFlowTests(E2ETestCase):
         self.assertEqual(sv.results.item(5).toolTip(), card["name"])
         names = [w.repo.get_card(i)["name_de"] or w.repo.get_card(i)["name"]
                  for i in sv.result_ids()]
-        self.assertEqual(names, sorted(names))
+        self.assertEqual(names, sorted(names, key=name_order))
         # Auswahl bleibt ueber eine neue Suche erhalten.
         sv.results.setCurrentRow(5)
         self.assertEqual(w.detail.current_id, cid)
@@ -949,6 +951,7 @@ class SessionStateTests(E2ETestCase):
         cv.filter_text.setText("Drache")
         cv.filter_cat.setCurrentIndex(cv.filter_cat.findData("monster"))
         cv.filter_untranslated.setChecked(True)
+        cv.filter_in_text.setChecked(True)
         w.deck_view.select_deck(self.own_deck("Sky Striker"))
         w.tabs.setCurrentWidget(w.deck_view)
         w.playtest_view.set_rule_mode("enforce")
@@ -968,10 +971,11 @@ class SessionStateTests(E2ETestCase):
         self.assertEqual(cv2.filter_text.text(), "Drache")
         self.assertEqual(cv2.filter_cat.currentData(), "monster")
         self.assertTrue(cv2.filter_untranslated.isChecked())
+        self.assertTrue(cv2.filter_in_text.isChecked())
         shown = [cv2.table.item(r, 0).text() for r in range(cv2.table.rowCount())
                  if cv2._card_id_at(r) is not None]
         expected = ydb.list_collection_cards(self.db, text="Drache", category="monster",
-                                             untranslated_only=True)
+                                             untranslated_only=True, in_text=True)
         self.assertEqual(len(shown), len(expected))
 
     def test_font_scale_is_remembered(self):

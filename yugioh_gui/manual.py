@@ -145,7 +145,8 @@ Aufruf einmal lokal zwischengespeichert.
   vorbelegt): Die Kartendaten kennen nur englische Set-Codes — bei Deutsch
   wird der Code passend umgeschrieben (`RA01-EN008` → `RA01-DE008`, alte
   Codes `PSV-E088` → `PSV-G088`). Wie viele Kopien du schon hast, steht im
-  Titel der Box.
+  Titel der Box. Die **Seltenheit** eines Drucks trägst du im Sammlung-Tab
+  über „Drucke“ nach.
 - **Wortlaut ?** — zerlegt den Kartentext nach dem genormten Wortlaut:
   Bedingung, Kosten, Ziel, Auflösung und Einschränkungen farbig markiert,
   dazu die Effektart (Zünd-, Auslöse-, Schnell-, Dauereffekt …), die Art des
@@ -167,11 +168,25 @@ Aufruf einmal lokal zwischengespeichert.
 Hier steht dein **physischer Kartenbestand** — was du tatsächlich besitzt.
 **Jede Karte steht genau einmal in der Liste**, mit ihrer Gesamtmenge. Hast
 du sie in mehreren Drucken (verschiedene Sets oder Sprachen), schlüsselt die
-Spalte **Drucke** die Menge auf, z. B. `2× RA01-DE008 (DE) · 1× MP22-EN257
-(EN)`.
+Spalte **Drucke** die Menge auf, z. B. `2× RA01-DE008 (DE, ScR) · 1×
+MP22-EN257 (EN)`.
 
-- **Filter:** nach Name (deutsch oder englisch), Kartenklasse, Attribut und
-  Archetyp eingrenzen.
+Die Liste ist in Gruppen geteilt: **Main-Deck-Monster**, **Extra-Deck-Monster**
+(Fusion, Synchro, Xyz und Link, auch als Pendel), **Zauber**, **Fallen**.
+Ritualmonster gehören ins Main Deck. Innerhalb jeder Gruppe stehen die Karten
+**alphabetisch**: Groß- und Kleinschreibung zählen nicht, Ä/Ö/Ü stehen bei
+A/O/U und ß bei ss („Übelschar…“ also bei U, nicht hinter Z). So sortiert die
+App Kartennamen überall, auch in Decks, Kombos und Exporten; nur die Treffer
+im Suche-Tab folgen bei einer Texteingabe der Relevanz.
+
+- **Suchfeld:** findet Kartennamen (deutsch oder englisch), **Passcodes**
+  (nur Ziffern), **Set-Nummern** (`RA01-DE008`) und **Set-Kürzel** (`RA01`;
+  bei reinen Buchstaben mit Bindestrich, z. B. `LOB-`). Die Karte erscheint
+  dann mit **allen** ihren Drucken. Mit **„auch Kartentext“** wird zusätzlich
+  der Effekttext durchsucht.
+- **Filter:** nach Klasse (alle Monster, Main-Deck-Monster, Extra-Deck-Monster,
+  Zauber, Falle), Attribut und Archetyp eingrenzen. **Zurücksetzen** leert
+  alle Filter auf einmal.
 - **Nur unübersetzte** — zeigt nur Karten ohne deutsche Übersetzung. Solche
   Karten sind in der Tabelle **orange** markiert; die Zusammenfassung zählt sie.
 - **Menge** ändern: Doppelklick auf die Mengen-Zelle — direkt, solange die
@@ -180,7 +195,9 @@ Spalte **Drucke** die Menge auf, z. B. `2× RA01-DE008 (DE) · 1× MP22-EN257
 - **Drucke** bearbeiten: Doppelklick auf die Spalte **Drucke** öffnet einen
   Dialog mit allen Drucken der Karte. Dort änderst du je Druck **Set**
   (Auswahl aus den bekannten Drucken, eigener Code geht auch), **Sprache**
-  (schreibt den Set-Code um) und **Menge**, fügst mit **+ Druck** weitere
+  (schreibt den Set-Code um), **Seltenheit** (die Seltenheiten, in denen es
+  die Karte in diesem Set gibt, z. B. Secret Rare; in der Liste abgekürzt
+  als ScR) und **Menge**, fügst mit **+ Druck** weitere
   hinzu oder entfernst einzelne. Wird ein Druck dadurch zu einem, den es
   schon gibt, werden beide **zusammengeführt** (Mengen addiert, Notizen
   verbunden).
@@ -192,11 +209,17 @@ Spalte **Drucke** die Menge auf, z. B. `2× RA01-DE008 (DE) · 1× MP22-EN257
   **immer ohne Effekttexte** exportiert — die gibt es nur beim Deck-Export.
   Sind Filter aktiv, wird nur die gefilterte Ansicht exportiert, sonst die
   gesamte Sammlung.
+- **Sets…** — zeigt je Set, wie viele seiner Karten du besitzt (`45/79`,
+  in Prozent). „Besitz“ zählt jede Karte des Sets, egal aus welchem Druck;
+  **„Druck aus dem Set“** zählt nur Drucke, die du genau diesem Set
+  zugeordnet hast. Die Spaltenköpfe sortieren. Ein Doppelklick auf ein Set
+  filtert die Sammlung darauf.
 - **Aktualisieren** — Liste neu laden.
 - **Ausgewählte Karte entfernen** — nimmt die markierte Karte mit allen
   Drucken aus dem Bestand (einzelne Drucke entfernst du im Drucke-Dialog).
 
-Identische Drucke einer Karte werden **zusammengeführt** statt mehrfach
+Identische Drucke einer Karte (gleiches Set, gleiche Seltenheit, Sprache,
+Edition und gleicher Zustand) werden **zusammengeführt** statt mehrfach
 gelistet. Neue Karten kommen am einfachsten über den **Suche-Tab**
 („Hinzufügen") in die Sammlung.
 

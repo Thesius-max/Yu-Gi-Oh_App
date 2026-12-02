@@ -9,9 +9,11 @@ Schema-Pflege (ensure_schema/_migrate).
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import sqlite3
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
@@ -103,6 +105,7 @@ CREATE TABLE IF NOT EXISTS collection (
     card_id   INTEGER NOT NULL REFERENCES cards(id),
     quantity  INTEGER NOT NULL DEFAULT 1,
     set_code  TEXT,          -- welcher Druck (optional)
+    rarity    TEXT,          -- Seltenheit des Drucks (Secret Rare ...)
     edition   TEXT,          -- 1st Edition / Unlimited ...
     condition TEXT,          -- NM, LP, ...
     language  TEXT,
@@ -211,11 +214,35 @@ def _casefold(value):
     return value.casefold() if isinstance(value, str) else value
 
 
+_SORT_FOLD = str.maketrans({"ä": "a", "ö": "o", "ü": "u", "ß": "ss"})
+
+
+@functools.lru_cache(maxsize=65536)
+def name_sort_key(value: Optional[str]) -> str:
+    """Sortier-Schluessel fuer Kartennamen nach deutscher Telefonbuch-Art
+    light (DIN 5007-1): Gross/klein egal, Ae/Oe/Ue wie A/O/U, ss fuer ß,
+    Akzente entfernt. Ohne ihn sortiert SQLite byteweise -- 'Übelschar'
+    landete hinter 'Z', 'Zündster' hinter 'Zweiköpfiger'."""
+    if not value:
+        return ""
+    s = value.casefold().translate(_SORT_FOLD)
+    s = unicodedata.normalize("NFKD", s)
+    return "".join(ch for ch in s if not unicodedata.combining(ch))
+
+
+def _sortkey(value):
+    """SQL-Funktion sortkey(x) -- siehe name_sort_key. Bewusst Funktion statt
+    Collation (ein Aufruf je Zeile statt je Vergleich) und nie in DDL/Index:
+    Verbindungen ohne Registrierung koennten sonst nicht mehr schreiben."""
+    return name_sort_key(value) if isinstance(value, str) else value
+
+
 def _connect(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.create_function("casefold", 1, _casefold, deterministic=True)
+    conn.create_function("sortkey", 1, _sortkey, deterministic=True)
     return conn
 
 
@@ -263,6 +290,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         ("decks", "source", "TEXT"),
         ("decks", "format_date", "TEXT"),
         ("decks", "notes", "TEXT"),
+        ("collection", "rarity", "TEXT"),
     ):
         if table not in existing:
             existing[table] = {

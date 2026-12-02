@@ -13,7 +13,7 @@ from unittest import mock
 
 import yugioh_db as ydb
 
-from tests._support import HAS_QT, QtTestCase, pump
+from tests._support import HAS_QT, QtTestCase, name_order, pump
 
 if HAS_QT:
     from PySide6.QtCore import QPoint, Qt
@@ -181,7 +181,7 @@ class RepositoryTests(QtTestCase):
         rows = self.repo.query()
         self.assertEqual(len(rows), 300)
         names = [r["name_de"] or r["name"] for r in rows]
-        self.assertEqual(names, sorted(names))
+        self.assertEqual(names, sorted(names, key=name_order))
         self.assertEqual(len(self.repo.query(limit=7)), 7)
 
     def test_owned_count_and_get_card(self):

@@ -16,6 +16,7 @@ import re
 import sqlite3
 from typing import Optional
 
+from .cards import card_class_sql, collection_class
 from .schema import _conn, _like_contains
 
 
@@ -33,15 +34,20 @@ def add_to_collection(
     condition: Optional[str] = None,
     language: Optional[str] = None,
     notes: Optional[str] = None,
+    rarity: Optional[str] = None,
 ) -> int:
+    """Druck in den Bestand legen. Ein identischer Druck (Karte, Set,
+    Seltenheit, Edition, Zustand, Sprache) wird aufgestockt statt
+    dupliziert."""
+    rarity = (rarity or "").strip() or None
     with _conn(db_path) as conn:
         # Identischen Druck zusammenfuehren (IS vergleicht NULL-sicher),
         # statt einen zweiten Eintrag anzulegen.
         existing = conn.execute(
             """SELECT entry_id FROM collection
-               WHERE card_id = ? AND set_code IS ? AND edition IS ?
-                 AND condition IS ? AND language IS ?""",
-            (card_id, set_code, edition, condition, language),
+               WHERE card_id = ? AND set_code IS ? AND rarity IS ?
+                 AND edition IS ? AND condition IS ? AND language IS ?""",
+            (card_id, set_code, rarity, edition, condition, language),
         ).fetchone()
         if existing:
             entry_id = existing["entry_id"]
@@ -52,9 +58,11 @@ def add_to_collection(
         else:
             cur = conn.execute(
                 """INSERT INTO collection
-                   (card_id, quantity, set_code, edition, condition, language, notes)
-                   VALUES (?,?,?,?,?,?,?)""",
-                (card_id, quantity, set_code, edition, condition, language, notes),
+                   (card_id, quantity, set_code, rarity, edition, condition,
+                    language, notes)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (card_id, quantity, set_code, rarity, edition, condition,
+                 language, notes),
             )
             entry_id = cur.lastrowid
         conn.commit()
@@ -99,12 +107,67 @@ def card_set_choices(db_path: str, card_id: int) -> list[dict]:
     return out
 
 
+def card_set_rarities(db_path: str, card_id: int,
+                      set_code: Optional[str]) -> list[str]:
+    """Seltenheiten, in denen es die Karte in diesem Set gibt (aus den
+    Kartendaten; deutsche Codes werden auf die englischen abgebildet).
+    Ohne Set: alle Seltenheiten der Karte."""
+    with _conn(db_path) as conn:
+        if set_code and set_code.strip():
+            rows = conn.execute(
+                "SELECT DISTINCT rarity FROM card_sets WHERE card_id = ? "
+                "AND set_code = ? AND rarity IS NOT NULL AND rarity != ''",
+                (card_id, localize_set_code(set_code.strip().upper(), "EN")),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT DISTINCT rarity FROM card_sets WHERE card_id = ? "
+                "AND rarity IS NOT NULL AND rarity != ''", (card_id,),
+            ).fetchall()
+    return sorted((r["rarity"] for r in rows), key=str.casefold)
+
+
+# Gaengige Kuerzel der Seltenheiten (wie bei Haendlern ueblich); Unbekanntes
+# erscheint ausgeschrieben.
+RARITY_SHORT = {
+    "Common": "C",
+    "Short Print": "SP",
+    "Rare": "R",
+    "Super Rare": "SR",
+    "Ultra Rare": "UR",
+    "Secret Rare": "ScR",
+    "Ultimate Rare": "UtR",
+    "Ghost Rare": "GR",
+    "Gold Rare": "GUR",
+    "Premium Gold Rare": "PGR",
+    "Prismatic Secret Rare": "PScR",
+    "Platinum Secret Rare": "PlScR",
+    "Quarter Century Secret Rare": "QCScR",
+    "Starlight Rare": "StR",
+    "Collector's Rare": "CR",
+    "Starfoil Rare": "SFR",
+    "Mosaic Rare": "MSR",
+    "Shatterfoil Rare": "SHR",
+}
+
+
+def rarity_short(rarity: Optional[str]) -> str:
+    """Kurzform einer Seltenheit ('Secret Rare' -> 'ScR'), sonst der Name."""
+    if not rarity:
+        return ""
+    return RARITY_SHORT.get(rarity, rarity)
+
+
+_KEEP = object()
+
+
 def update_collection_print(
     db_path: str, entry_id: int, set_code: Optional[str],
-    language: Optional[str],
+    language: Optional[str], rarity=_KEEP,
 ) -> int:
-    """Set und Sprache eines Sammlungseintrags aendern. Entsteht dadurch ein
-    Druck, den es schon gibt (Karte, Set, Edition, Zustand, Sprache gleich),
+    """Set, Sprache und Seltenheit eines Sammlungseintrags aendern (rarity
+    weggelassen = unveraendert). Entsteht dadurch ein Druck, den es schon
+    gibt (Karte, Set, Seltenheit, Edition, Zustand, Sprache gleich),
     werden die Eintraege zusammengefuehrt: Mengen addiert, Notizen
     verbunden, der geaenderte Eintrag geloescht. Rueckgabe: die entry_id des
     verbleibenden Eintrags."""
@@ -116,17 +179,22 @@ def update_collection_print(
         ).fetchone()
         if cur is None:
             raise ValueError(f"Sammlungseintrag {entry_id} nicht gefunden.")
+        if rarity is _KEEP:
+            rarity = cur["rarity"]
+        rarity = (rarity or "").strip() or None
         twin = conn.execute(
             """SELECT entry_id, quantity, notes FROM collection
-               WHERE card_id = ? AND set_code IS ? AND edition IS ?
-                 AND condition IS ? AND language IS ? AND entry_id != ?""",
-            (cur["card_id"], set_code, cur["edition"], cur["condition"],
-             language, entry_id),
+               WHERE card_id = ? AND set_code IS ? AND rarity IS ?
+                 AND edition IS ? AND condition IS ? AND language IS ?
+                 AND entry_id != ?""",
+            (cur["card_id"], set_code, rarity, cur["edition"],
+             cur["condition"], language, entry_id),
         ).fetchone()
         if twin is None:
             conn.execute(
-                "UPDATE collection SET set_code = ?, language = ? WHERE entry_id = ?",
-                (set_code, language, entry_id),
+                "UPDATE collection SET set_code = ?, language = ?, rarity = ? "
+                "WHERE entry_id = ?",
+                (set_code, language, rarity, entry_id),
             )
             result = entry_id
         else:
@@ -142,6 +210,58 @@ def update_collection_print(
         return result
 
 
+# Set-Nummer wie auf der Karte (RA01-DE008, LOB-001, L5DD-ENC09).
+_SET_CODE_RE = re.compile(r"^[A-Za-z0-9]{2,5}-(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{3,6}$")
+# Set-Kuerzel ohne Nummer: mit Buchstaben UND Ziffer (RA01, L5DD) -- reines
+# "Ash" bleibt eine Namenssuche; reine Buchstaben-Kuerzel gehen mit
+# Bindestrich ("LOB-", so setzt es auch die Set-Uebersicht).
+_SET_PREFIX_RE = re.compile(r"^(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{2,5}$")
+_SET_PREFIX_DASH_RE = re.compile(r"^[A-Za-z0-9]{2,5}-$")
+
+
+def is_set_code(text: str) -> bool:
+    """Volle Set-Nummer wie auf der Karte (RA01-DE008, LOB-001)."""
+    return bool(_SET_CODE_RE.match(text.strip()))
+
+
+def _collection_text_clause(text: str, in_text: bool) -> tuple[str, list]:
+    """WHERE-Teil der Sammlungs-Textsuche -- **je Karte** (c.id), nie je
+    Druck: Name de/en, Passcode (nur Ziffern), Set-Nummer oder Set-Kuerzel
+    (eigene Drucke + Sets der Kartendaten; DE-Codes werden auf die
+    englischen der Kartendaten abgebildet), optional der Kartentext."""
+    text = text.strip()
+    if _SET_PREFIX_DASH_RE.match(text):
+        # "LON-" (so setzt es die Set-Uebersicht): reine Set-Abfrage --
+        # sonst faende der Name "Babylon-…" mit.
+        prefix = text[:-1].upper()
+        return ("(c.id IN (SELECT card_id FROM collection WHERE UPPER(set_code) LIKE ?) "
+                "OR c.id IN (SELECT card_id FROM card_sets WHERE set_code LIKE ?))",
+                [prefix + "-%", prefix + "-%"])
+    like = _like_contains(text)
+    parts = ["casefold(c.name) LIKE ? ESCAPE '\\'",
+             "casefold(c.name_de) LIKE ? ESCAPE '\\'"]
+    args: list = [like, like]
+    if text.isascii() and text.isdigit():
+        parts.append("c.id = ?")
+        args.append(int(text))
+    if is_set_code(text):
+        parts.append("c.id IN (SELECT card_id FROM collection "
+                     "WHERE casefold(set_code) = ?)")
+        parts.append("c.id IN (SELECT card_id FROM card_sets WHERE set_code = ?)")
+        args += [text.casefold(), localize_set_code(text.upper(), "EN")]
+    elif _SET_PREFIX_RE.match(text):
+        prefix = text.upper()
+        parts.append("c.id IN (SELECT card_id FROM collection "
+                     "WHERE UPPER(set_code) LIKE ?)")
+        parts.append("c.id IN (SELECT card_id FROM card_sets WHERE set_code LIKE ?)")
+        args += [prefix + "-%", prefix + "-%"]
+    if in_text:
+        parts.append("casefold(c.desc_de) LIKE ? ESCAPE '\\'")
+        parts.append("casefold(c.description) LIKE ? ESCAPE '\\'")
+        args += [like, like]
+    return "(" + " OR ".join(parts) + ")", args
+
+
 def list_collection(
     db_path: str,
     text: Optional[str] = None,
@@ -149,25 +269,26 @@ def list_collection(
     attribute: Optional[str] = None,
     archetype: Optional[str] = None,
     untranslated_only: bool = False,
+    in_text: bool = False,
 ) -> list[sqlite3.Row]:
-    """Bestandseintraege mit Kartenname -- ein Eintrag (Druck) pro Zeile.
-    Optional gefiltert: text (Namenssuche de/en), category (Wert von
-    card_category), attribute, archetype, untranslated_only (nur Karten
-    ohne eigene/API-Uebersetzung, also name_de IS NULL)."""
+    """Bestandseintraege mit Kartenname -- ein Eintrag (Druck) pro Zeile,
+    alphabetisch (name_sort_key). Optional gefiltert: text (Name de/en,
+    Passcode, Set-Nummer/-Kuerzel; mit in_text auch der Kartentext),
+    category (card_category-Wert 'monster'/'spell'/'trap'/'other' oder
+    collection_class-Wert 'main_monster'/'extra_monster'), attribute,
+    archetype, untranslated_only (name_de IS NULL). Alle Filter wirken je
+    Karte -- es fallen nie einzelne Drucke einer passenden Karte weg."""
     sql = """SELECT col.entry_id, col.card_id, c.name, c.name_de, c.type,
-                    c.attribute, c.archetype,
-                    col.quantity, col.set_code, col.edition,
+                    c.frame_type, c.attribute, c.archetype,
+                    col.quantity, col.set_code, col.rarity, col.edition,
                     col.condition, col.language, col.notes
              FROM collection col
              JOIN cards c ON c.id = col.card_id"""
     where, args = [], []
     if text and text.strip():
-        like = _like_contains(text)
-        where.append(
-            "(casefold(c.name) LIKE ? ESCAPE '\\' "
-            "OR casefold(c.name_de) LIKE ? ESCAPE '\\')"
-        )
-        args += [like, like]
+        clause, clause_args = _collection_text_clause(text, in_text)
+        where.append(clause)
+        args += clause_args
     if untranslated_only:
         where.append("c.name_de IS NULL")
     if attribute:
@@ -177,19 +298,16 @@ def list_collection(
         where.append("c.archetype = ?")
         args.append(archetype)
     if category:
-        # card_category()-Logik direkt in SQL: Spell/Trap vor Monster pruefen,
-        # da z.B. "Spell Card" kein "Monster" enthaelt.
-        cat_expr = (
-            "CASE WHEN c.type LIKE '%Spell%' THEN 'spell' "
-            "WHEN c.type LIKE '%Trap%' THEN 'trap' "
-            "WHEN c.type LIKE '%Monster%' THEN 'monster' "
-            "ELSE 'other' END"
-        )
-        where.append(f"{cat_expr} = ?")
-        args.append(category)
+        cls = card_class_sql("c")
+        if category == "monster":
+            where.append(f"({cls}) IN ('main_monster', 'extra_monster')")
+        else:
+            where.append(f"({cls}) = ?")
+            args.append(category)
     if where:
         sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY COALESCE(c.name_de, c.name), col.entry_id"
+    sql += (" ORDER BY sortkey(COALESCE(c.name_de, c.name)), "
+            "COALESCE(c.name_de, c.name), col.entry_id")
     with _conn(db_path) as conn:
         return conn.execute(sql, args).fetchall()
 
@@ -227,18 +345,23 @@ def list_collection_cards(
     attribute: Optional[str] = None,
     archetype: Optional[str] = None,
     untranslated_only: bool = False,
+    in_text: bool = False,
 ) -> list[dict]:
     """Bestand **je Karte** (gleiche Filter wie list_collection): eine
     Karte ist ein Eintrag mit Gesamtmenge; 'prints' enthaelt die einzelnen
-    Drucke (Bestandseintraege). Reihenfolge wie list_collection (Name)."""
+    Drucke (Bestandseintraege), 'cls' die collection_class. Reihenfolge
+    wie list_collection (alphabetisch)."""
     cards: dict[int, dict] = {}
     for r in list_collection(db_path, text, category, attribute, archetype,
-                             untranslated_only=untranslated_only):
+                             untranslated_only=untranslated_only,
+                             in_text=in_text):
         card = cards.get(r["card_id"])
         if card is None:
             card = cards[r["card_id"]] = {
                 "card_id": r["card_id"], "name": r["name"],
                 "name_de": r["name_de"], "type": r["type"],
+                "frame_type": r["frame_type"],
+                "cls": collection_class(r["type"], r["frame_type"]),
                 "attribute": r["attribute"], "archetype": r["archetype"],
                 "quantity": 0, "prints": [],
             }
@@ -248,9 +371,11 @@ def list_collection_cards(
 
 
 def print_label(entry) -> str:
-    """Kurzbezeichnung eines Drucks: 'RA01-DE008 (DE, 1st, NM)' bzw.
+    """Kurzbezeichnung eines Drucks: 'RA01-DE008 (DE, ScR, 1st, NM)' bzw.
     'ohne Set'."""
-    details = [entry[k] for k in ("language", "edition", "condition") if entry[k]]
+    rarity = rarity_short(entry["rarity"]) if "rarity" in entry.keys() else ""
+    details = [d for d in (entry["language"], rarity, entry["edition"],
+                           entry["condition"]) if d]
     label = entry["set_code"] or "ohne Set"
     return label + (f" ({', '.join(details)})" if details else "")
 
@@ -332,5 +457,46 @@ def collection_overview(db_path: str) -> list[sqlite3.Row]:
                FROM collection col
                JOIN cards c ON c.id = col.card_id
                GROUP BY c.id
-               ORDER BY COALESCE(c.name_de, c.name)"""
+               ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name)"""
         ).fetchall()
+
+
+def collection_set_overview(db_path: str) -> list[dict]:
+    """Sammlung je Set: fuer jedes Set (Kuerzel vor dem '-', z. B. RA01), in
+    dem mindestens eine eigene Karte vorkommt: 'total' verschiedene Karten
+    im Set (Kartendaten), 'owned' davon in der Sammlung (beliebiger Druck),
+    'owned_print' davon mit einem eigenen Druck genau dieses Sets (Abgleich
+    ueber das Kuerzel, so passen DE- und EN-Codes) und 'pct' = owned/total.
+    Sortiert nach Anteil absteigend, dann Set-Name."""
+    with _conn(db_path) as conn:
+        rows = conn.execute(
+            """WITH cs AS (
+                   SELECT UPPER(substr(set_code, 1, instr(set_code, '-') - 1))
+                              AS prefix, card_id, set_name
+                   FROM card_sets WHERE instr(set_code, '-') > 1),
+               owned AS (SELECT DISTINCT card_id FROM collection),
+               prints AS (
+                   SELECT DISTINCT card_id,
+                          UPPER(substr(set_code, 1, instr(set_code, '-') - 1))
+                              AS prefix
+                   FROM collection WHERE instr(set_code, '-') > 1)
+               SELECT cs.prefix, MIN(cs.set_name) AS name,
+                      COUNT(DISTINCT cs.card_id) AS total,
+                      COUNT(DISTINCT o.card_id) AS owned,
+                      COUNT(DISTINCT p.card_id) AS owned_print
+               FROM cs
+               LEFT JOIN owned o ON o.card_id = cs.card_id
+               LEFT JOIN prints p ON p.card_id = cs.card_id
+                                 AND p.prefix = cs.prefix
+               GROUP BY cs.prefix
+               HAVING COUNT(DISTINCT o.card_id) > 0"""
+        ).fetchall()
+    out = [{"prefix": r["prefix"], "name": html.unescape(r["name"] or ""),
+            "total": r["total"], "owned": r["owned"],
+            "owned_print": r["owned_print"],
+            "pct": r["owned"] / r["total"] if r["total"] else 0.0}
+           for r in rows]
+    # Bei gleichem Anteil die groesseren Sets zuerst (sonst fuehren
+    # Dutzende 1/1-Promo-Sets die Liste an).
+    out.sort(key=lambda s: (-s["pct"], -s["total"], s["name"].casefold(), s["prefix"]))
+    return out

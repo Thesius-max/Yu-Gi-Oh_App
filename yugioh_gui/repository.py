@@ -7,9 +7,9 @@ Benutzereingaben); alles andere laeuft ueber die yugioh_db-Fassade.
 from __future__ import annotations
 
 import os
-import re
 
 import yugioh_db as ydb
+from yugioh_db import is_set_code  # noqa: F401 (auch fuer Aufrufer)
 
 
 # ---------------------------------------------------------------------------
@@ -44,8 +44,6 @@ TRAIT_SQL = {
     "union": "c.type LIKE '%Union%'",
     "toon": "c.type LIKE '%Toon%'",
 }
-# Set-Nummer wie auf der Karte (RA01-DE008, LOB-001, L5DD-ENC09).
-_SET_CODE_RE = re.compile(r"^[A-Za-z0-9]{2,5}-(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{3,6}$")
 _OWNED_SQL = ("(SELECT COALESCE(SUM(col.quantity), 0) FROM collection col "
               "WHERE col.card_id = c.id) AS owned")
 
@@ -54,10 +52,6 @@ def _in_group(sql_map: dict[str, str], keys) -> str | None:
     """ODER-Verknuepfung der gewaehlten Schluessel einer Filtergruppe."""
     parts = [sql_map[k] for k in keys or () if k in sql_map]
     return "(" + " OR ".join(parts) + ")" if parts else None
-
-
-def is_set_code(text: str) -> bool:
-    return bool(_SET_CODE_RE.match(text.strip()))
 
 
 def _escape_like(text: str) -> str:
@@ -84,7 +78,7 @@ def _name_rank_order(text: str) -> tuple[str, list]:
                      f"THEN {rank}")
         params += [pattern, pattern]
     sql = (" ORDER BY CASE " + " ".join(parts) + f" ELSE {len(tiers)} END, "
-           "cards_fts.rank LIMIT ?")
+           "cards_fts.rank, sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name) LIMIT ?")
     return sql, params
 
 
@@ -148,7 +142,7 @@ class CardRepository:
         params: list = []
         order_params: list = []       # Parameter im ORDER BY (nach den Filtern)
         text = (text or "").strip()
-        order = " ORDER BY COALESCE(c.name_de, c.name) LIMIT ?"
+        order = " ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name) LIMIT ?"
         base_select = f"SELECT c.*, {_OWNED_SQL} FROM cards c"
         if text and is_set_code(text):
             # Set-Nummer: kein Volltext (der zerlegte die Nummer in Woerter).
@@ -166,7 +160,7 @@ class CardRepository:
                         "WHERE cards_fts MATCH ?) OR c.id = ?)")
                 params += [f'"{safe}"*', int(text)]
                 order = (" ORDER BY (c.id = ?) DESC, "
-                         "COALESCE(c.name_de, c.name) LIMIT ?")
+                         "sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name) LIMIT ?")
                 order_params.append(int(text))
             else:
                 base = (f"SELECT c.*, {_OWNED_SQL} FROM cards_fts "

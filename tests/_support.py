@@ -65,6 +65,12 @@ TEMP_PREFIX = "ygo_test_"
 # Temp-Kopien der Dev-DB
 # ---------------------------------------------------------------------------
 
+def name_order(name: str):
+    """Sortier-Schluessel der App fuer Kartennamen (deutsch, Gross/klein und
+    Umlaute gefaltet) -- fuer 'ist alphabetisch sortiert'-Pruefungen."""
+    return (ydb.name_sort_key(name), name)
+
+
 def copy_dev_db() -> tuple[str, str]:
     """(temp_ordner, db_pfad) einer frischen Kopie der Dev-DB."""
     folder = tempfile.mkdtemp(prefix=TEMP_PREFIX)
