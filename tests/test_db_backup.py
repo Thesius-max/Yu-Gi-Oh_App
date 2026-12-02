@@ -6,6 +6,7 @@ laufen nur in Temp-Ordnern.
 
 from __future__ import annotations
 
+import datetime
 import os
 import sqlite3
 import unittest
@@ -85,6 +86,50 @@ class BackupTests(DevDbTestCase):
         ydb.set_deck_notes(self.db, deck, "geht wieder")
         self.assertEqual(ydb.deck_notes(self.db, deck), "geht wieder")
         self.assertEqual([p["plan_id"] for p in ydb.list_side_plans(self.db, deck)], [plan])
+
+
+
+class AutoBackupTests(DevDbTestCase):
+    def folder(self):
+        return os.path.join(self._dir, "auto")
+
+    def test_interval_and_pruning(self):
+        day = datetime.date(2026, 1, 1)
+        made = []
+        for offset in range(0, 70, 3):           # alle 3 Tage versucht
+            path = ydb.auto_backup(self.db, folder=self.folder(), interval_days=7,
+                                   keep=3, today=day + datetime.timedelta(offset))
+            if path:
+                made.append(path)
+        # Nur alle >= 7 Tage eine neue Sicherung (Tag 0, 9, 18, ...).
+        dates = [datetime.date.fromisoformat(os.path.basename(p)[5:15]) for p in made]
+        self.assertTrue(all((b - a).days >= 7 for a, b in zip(dates, dates[1:])))
+        kept = ydb.list_auto_backups(self.db, self.folder())
+        self.assertEqual([b["date"] for b in kept], sorted(dates, reverse=True)[:3])
+        self.assertEqual(ydb.inspect_backup(kept[0]["path"])["collection"],
+                         ydb.inspect_backup(self.db)["collection"])
+
+    def test_foreign_files_survive_pruning(self):
+        os.makedirs(self.folder())
+        mine = os.path.join(self.folder(), "meine-sicherung.sqlite3")
+        open(mine, "w").close()
+        for offset in (0, 10, 20):
+            ydb.auto_backup(self.db, folder=self.folder(), keep=1,
+                            today=datetime.date(2026, 1, 1) + datetime.timedelta(offset))
+        self.assertTrue(os.path.exists(mine))
+        self.assertEqual(len(ydb.list_auto_backups(self.db, self.folder())), 1)
+
+    def test_default_folder_next_to_db_and_no_backup_without_user_data(self):
+        self.assertEqual(ydb.auto_backup_dir(self.db),
+                         os.path.join(os.path.dirname(os.path.abspath(self.db)),
+                                      ydb.AUTO_BACKUP_DIR))
+        path = ydb.auto_backup(self.db)
+        self.assertTrue(path and os.path.dirname(path) == ydb.auto_backup_dir(self.db))
+        self.assertIsNone(ydb.auto_backup(self.db))          # heute schon gesichert
+        empty = os.path.join(self._dir, "leer.sqlite3")
+        ydb.ensure_schema(empty)
+        self.assertIsNone(ydb.auto_backup(empty, folder=self.folder()))
+        self.assertIsNone(ydb.auto_backup(os.path.join(self._dir, "fehlt.sqlite3")))
 
 
 if __name__ == "__main__":

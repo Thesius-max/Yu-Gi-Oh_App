@@ -18,7 +18,9 @@ der Module (Importe strikt einbahnig, keine Zyklen):
     combos  -- Kombo-Bibliothek (Bausteine, Rollen, Abdeckung)
     analysis -- Konsistenz-Mathematik, Synergie-Graph, Vorschlaege
     exports -- Text-/Markdown-Exporte
-    backup  -- Benutzerdaten sichern/wiederherstellen (ganze DB-Datei)
+    backup  -- Benutzerdaten sichern/wiederherstellen (ganze DB-Datei),
+               automatische Sicherung
+    collection_import -- Sammlung aus CSV einlesen
 """
 
 from .schema import *  # noqa: F401,F403
@@ -28,6 +30,7 @@ from .cards import *  # noqa: F401,F403
 from .rulings import *  # noqa: F401,F403
 from .wording import *  # noqa: F401,F403
 from .collection import *  # noqa: F401,F403
+from .collection_import import *  # noqa: F401,F403
 from .decks import *  # noqa: F401,F403
 from .combos import *  # noqa: F401,F403
 from .analysis import *  # noqa: F401,F403

@@ -5,6 +5,7 @@ Filter (Text de/en, Klasse, Attribut, Archetyp, unuebersetzt), Statistiken.
 
 from __future__ import annotations
 
+import os
 import unittest
 
 import yugioh_db as ydb
@@ -470,6 +471,197 @@ class SetOverviewTests(CardIdsTestCase):
         old = before.get(prefix, {"owned": 0, "owned_print": 0})
         self.assertEqual(after[prefix]["owned"], old["owned"] + 1)
         self.assertEqual(after[prefix]["owned_print"], old["owned_print"] + 1)
+
+
+
+class PrintDetailsTests(CardIdsTestCase):
+    """Edition, Zustand und Notiz eines Drucks pflegen."""
+
+    def _row(self, entry):
+        return self.query("SELECT * FROM collection WHERE entry_id = ?", (entry,))[0]
+
+    def test_edition_and_condition_are_editable_and_merge(self):
+        card = self.unowned_id
+        a = ydb.add_to_collection(self.db, card, 1, set_code="LOB-001", language="EN")
+        b = ydb.add_to_collection(self.db, card, 2, set_code="LOB-001", language="EN",
+                                  edition="1st", condition="NM", notes="Binder")
+        self.assertNotEqual(a, b)
+        # Edition setzen: noch kein Zwilling (Zustand fehlt) -> eigener Eintrag.
+        kept = ydb.update_collection_print(self.db, a, "LOB-001", "EN", edition="1st")
+        self.assertEqual(kept, a)
+        self.assertEqual((self._row(a)["edition"], self._row(a)["condition"]), ("1st", None))
+        # Weggelassen = unveraendert: Seltenheit/Edition bleiben stehen.
+        ydb.update_collection_print(self.db, a, "LOB-001", "EN", rarity="Ultra Rare")
+        self.assertEqual(self._row(a)["edition"], "1st")
+        ydb.update_collection_print(self.db, a, "LOB-001", "EN", rarity=None)
+        # Zustand NM -> gleicher Druck wie b -> zusammengefuehrt.
+        kept = ydb.update_collection_print(self.db, a, "LOB-001", "EN", condition=" NM ")
+        self.assertEqual(kept, b)
+        self.assertEqual(self.count("collection", "card_id = ?", (card,)), 1)
+        self.assertEqual(self._row(b)["quantity"], 3)
+        # Leerer Wert = keine Angabe (NULL).
+        ydb.update_collection_print(self.db, b, "LOB-001", "EN", edition="  ")
+        self.assertIsNone(self._row(b)["edition"])
+
+    def test_notes_are_set_without_merging(self):
+        card = self.unowned_id
+        a = ydb.add_to_collection(self.db, card, 1)
+        ydb.set_collection_notes(self.db, a, "  Tausch  ")
+        self.assertEqual(self._row(a)["notes"], "Tausch")
+        ydb.set_collection_notes(self.db, a, "")
+        self.assertIsNone(self._row(a)["notes"])
+
+    def test_adding_same_print_keeps_both_notes(self):
+        card = self.unowned_id
+        a = ydb.add_to_collection(self.db, card, 1, notes="a")
+        ydb.add_to_collection(self.db, card, 1, notes="b")
+        ydb.add_to_collection(self.db, card, 1, notes="a")   # schon enthalten
+        self.assertEqual(self._row(a)["notes"], "a; b")
+        self.assertEqual(self._row(a)["quantity"], 3)
+
+    def test_labels_show_edition_and_condition(self):
+        card = self.unowned_id
+        ydb.add_to_collection(self.db, card, 2, set_code="LOB-001", language="EN",
+                              rarity="Ultra Rare", edition="1st", condition="NM")
+        [entry] = ydb.list_collection_cards(self.db, text=str(card))[0]["prints"]
+        self.assertEqual(ydb.print_label(entry), "LOB-001 (EN, UR, 1st, NM)")
+
+
+class SetMissingTests(CardIdsTestCase):
+    def _a_set(self):
+        sets = ydb.collection_set_overview(self.db)
+        partial = [s for s in sets if 0 < s["owned"] < s["total"]]
+        if not partial:
+            self.skipTest("kein teilweise gesammeltes Set")
+        return partial[0]
+
+    def test_missing_cards_complement_the_overview(self):
+        s = self._a_set()
+        missing = ydb.set_missing_cards(self.db, s["prefix"])
+        self.assertEqual(len(missing), s["total"] - s["owned"])
+        owned = {r[0] for r in self.query("SELECT DISTINCT card_id FROM collection")}
+        self.assertFalse({c["card_id"] for c in missing} & owned)
+        for c in missing:
+            self.assertTrue(all(code.upper().startswith(s["prefix"] + "-")
+                                for code in c["codes"]))
+        # Sortiert nach Set-Nummer; Kuerzel mit/ohne '-' und klein geschrieben gleich.
+        self.assertEqual([c["codes"][0] for c in missing],
+                         sorted(c["codes"][0] for c in missing))
+        self.assertEqual(ydb.set_missing_cards(self.db, s["prefix"].lower() + "-"), missing)
+        self.assertEqual(ydb.set_missing_cards(self.db, ""), [])
+
+    def test_adding_a_card_removes_it_from_the_list(self):
+        s = self._a_set()
+        first = ydb.set_missing_cards(self.db, s["prefix"])[0]
+        ydb.add_to_collection(self.db, first["card_id"], 1)   # Druck egal
+        after = ydb.set_missing_cards(self.db, s["prefix"])
+        self.assertNotIn(first["card_id"], {c["card_id"] for c in after})
+
+    def test_exports(self):
+        s = self._a_set()
+        missing = ydb.set_missing_cards(self.db, s["prefix"])
+        text = ydb.export_set_missing_text(self.db, s["prefix"])
+        self.assertIn(f"{s['prefix']} — {s['name']}", text)
+        self.assertIn(f"{len(missing)} Karte(n) fehlen", text)
+        self.assertIn(missing[0]["name"], text)
+        csv_text = ydb.export_set_missing_csv(self.db, s["prefix"])
+        lines = csv_text.strip().splitlines()
+        self.assertEqual(lines[0].split(";")[:2], ["Set-Nummer", "Name"])
+        self.assertEqual(len(lines), len(missing) + 1)
+
+
+class CollectionCsvImportTests(CardIdsTestCase):
+    def _stats(self):
+        return [(c["card_id"], sorted((p["set_code"] or "", p["language"] or "",
+                                       p["rarity"] or "", p["edition"] or "",
+                                       p["condition"] or "", p["quantity"])
+                                      for p in c["prints"]))
+                for c in ydb.list_collection_cards(self.db)]
+
+    def test_own_export_roundtrip_replace(self):
+        card = self.unowned_id
+        ydb.add_to_collection(self.db, card, 2, set_code="RA01-DE008", language="DE",
+                              rarity="Secret Rare", edition="1st", condition="NM",
+                              notes="Top")
+        ydb.add_to_collection(self.db, card, 1)
+        before = self._stats()
+        report = ydb.parse_collection_csv(self.db, ydb.export_collection_csv(self.db))
+        self.assertEqual((report["unknown"], report["invalid"]), ([], []))
+        self.assertEqual(report["copies"], ydb.collection_stats(self.db)[2])
+        ydb.import_collection_rows(self.db, report["prints"], replace=True)
+        self.assertEqual(self._stats(), before)
+
+    def test_add_mode_adds_quantities(self):
+        before = ydb.collection_stats(self.db)
+        report = ydb.parse_collection_csv(self.db, ydb.export_collection_csv(self.db))
+        copies = ydb.import_collection_rows(self.db, report["prints"])
+        after = ydb.collection_stats(self.db)
+        self.assertEqual(copies, before[2])
+        self.assertEqual((after[1], after[2]), (before[1], 2 * before[2]))
+
+    def test_generic_list_with_names_and_unknown_rows(self):
+        card = self.query("SELECT id, name, name_de FROM cards WHERE name_de IS NOT NULL "
+                          "AND id NOT IN (SELECT card_id FROM collection) LIMIT 2")
+        de, en = card[0], card[1]
+        text = ("Menge,Karte,Set,Sprache,Seltenheit,Zustand\r\n"
+                f"3,{de['name_de'].upper()},,,,\r\n"
+                f"1x,{en['name']},LOB-EN001,Deutsch,UR,EX\r\n"
+                "2,Gibt es nicht,,,,\r\n"
+                f"abc,{en['name']},,,,\r\n")
+        report = ydb.parse_collection_csv(self.db, text)
+        self.assertEqual([n for n, _ in report["unknown"]], [4])
+        self.assertEqual([n for n, _ in report["invalid"]], [5])
+        p_de, p_en = report["prints"]
+        self.assertEqual((p_de["card_id"], p_de["quantity"]), (de["id"], 3))
+        # DE-Sprache schreibt den Set-Code um, Kuerzel wird zur Seltenheit.
+        self.assertEqual((p_en["card_id"], p_en["quantity"], p_en["set_code"],
+                          p_en["language"], p_en["rarity"], p_en["condition"]),
+                         (en["id"], 1, "LOB-DE001", "DE", "Ultra Rare", "EX"))
+        ydb.import_collection_rows(self.db, report["prints"])
+        self.assertEqual(self.scalar("SELECT SUM(quantity) FROM collection WHERE card_id = ?",
+                                     (de["id"],)), 3)
+
+    def test_passcode_beats_name_and_tabs_and_bom(self):
+        card = self.unowned_id
+        text = "\ufeffPasscode\tName\tAnzahl\n" + f"{card}\tirgendwas\t2\n"
+        report = ydb.parse_collection_csv(self.db, text.lstrip("\ufeff"))
+        self.assertEqual([(p["card_id"], p["quantity"]) for p in report["prints"]],
+                         [(card, 2)])
+
+    def test_file_encodings(self):
+        card = self.query("SELECT id, name_de FROM cards WHERE name_de LIKE '%ä%' "
+                          "LIMIT 1")[0]
+        for enc in ("utf-8-sig", "cp1252"):
+            path = os.path.join(self._dir, f"liste-{enc}.csv")
+            with open(path, "w", encoding=enc, newline="") as fh:
+                fh.write(f"Name;Anzahl\r\n{card['name_de']};1\r\n")
+            report = ydb.parse_collection_csv(self.db, ydb.read_collection_csv(path))
+            self.assertEqual([p["card_id"] for p in report["prints"]], [card["id"]], enc)
+
+    def test_rejects_files_without_card_column(self):
+        with self.assertRaises(ValueError):
+            ydb.parse_collection_csv(self.db, "Foo;Bar\r\n1;2\r\n")
+        with self.assertRaises(ValueError):
+            ydb.parse_collection_csv(self.db, "  \r\n")
+
+    def test_prints_summary_parser(self):
+        prints = ydb.parse_prints_summary(
+            "2× RA01-DE008 (DE, ScR, 1st, NM) · 1× ohne Set · 1× LOB-001 (EN, Mosaic Rare)")
+        self.assertEqual(
+            [(p["quantity"], p["set_code"], p["language"], p["rarity"], p["edition"],
+              p["condition"]) for p in prints],
+            [(2, "RA01-DE008", "DE", "Secret Rare", "1st", "NM"),
+             (1, None, None, None, None, None),
+             (1, "LOB-001", "EN", "Mosaic Rare", None, None)])
+        self.assertIsNone(ydb.parse_prints_summary("irgendein Text"))
+
+    def test_import_is_atomic(self):
+        before = ydb.collection_stats(self.db)
+        bad = [{"card_id": self.unowned_id, "quantity": 1},
+               {"card_id": self.unowned_id, "quantity": "x"}]
+        with self.assertRaises(ValueError):
+            ydb.import_collection_rows(self.db, bad, replace=True)
+        self.assertEqual(ydb.collection_stats(self.db), before)
 
 
 if __name__ == "__main__":

@@ -188,6 +188,9 @@ class MainWindow(QMainWindow):
             )
             # Nach einem App-Update: Kartendaten ohne Link-Pfeile/Typzeilen?
             QTimer.singleShot(1500, self._hint_missing_link_markers)
+            # Woechentliche Sicherung der Benutzerdaten (falls eingeschaltet).
+            if self.auto_backup_enabled():
+                QTimer.singleShot(4000, self.run_auto_backup)
 
     def _on_tab_changed(self, index: int) -> None:
         # Sammlung beim Wechsel auf den Tab aktualisieren, damit gerade
@@ -359,7 +362,55 @@ class MainWindow(QMainWindow):
         self._backup_action.triggered.connect(self.backup_user_data)
         self._restore_action = menu.addAction("Sicherung wiederherstellen…")
         self._restore_action.triggered.connect(self.restore_user_data)
+        self._auto_backup_action = menu.addAction("Automatisch sichern (wöchentlich)")
+        self._auto_backup_action.setCheckable(True)
+        self._auto_backup_action.setChecked(self.auto_backup_enabled())
+        self._auto_backup_action.setToolTip(
+            f"Beim Start höchstens einmal pro Woche eine Sicherung in den Ordner "
+            f"„{ydb.AUTO_BACKUP_DIR}“ neben der Datenbank; die letzten "
+            f"{ydb.AUTO_BACKUP_KEEP} bleiben erhalten")
+        self._auto_backup_action.toggled.connect(self._set_auto_backup)
+        self._backup_folder_action = menu.addAction("Sicherungsordner öffnen")
+        self._backup_folder_action.triggered.connect(self.open_backup_folder)
         menu.setToolTipsVisible(True)
+
+    # -- Automatische Sicherung -------------------------------------------------
+
+    def auto_backup_enabled(self) -> bool:
+        """QSettings 'backup/auto' (Standard: an). Ohne restore_session
+        (Tests) immer aus -- dort laeuft nichts automatisch."""
+        if not self._restore_session:
+            return False
+        return str(QSettings().value("backup/auto", "true")).lower() in ("true", "1")
+
+    def _set_auto_backup(self, on: bool) -> None:
+        if self._restore_session:
+            QSettings().setValue("backup/auto", bool(on))
+        if on:
+            self.run_auto_backup()
+
+    def run_auto_backup(self) -> None:
+        """Automatische Sicherung im Hintergrund, falls faellig (Datenschicht
+        entscheidet ueber Intervall und Aufraeumen)."""
+        if not self.repo.exists():
+            return
+        self._flush_pending()
+        db_path = self.repo.db_path
+        self._auto_backup_signals = DbTaskSignals()
+        self._auto_backup_signals.done.connect(self._on_auto_backup_done)
+        self._auto_backup_signals.failed.connect(
+            lambda msg: self._show_status(f"Automatische Sicherung fehlgeschlagen: {msg}"))
+        QThreadPool.globalInstance().start(
+            DbTask(lambda: ydb.auto_backup(db_path), self._auto_backup_signals))
+
+    def _on_auto_backup_done(self, path) -> None:
+        if path:
+            self._show_status(f"Automatische Sicherung angelegt: {os.path.basename(path)}")
+
+    def open_backup_folder(self) -> None:
+        folder = ydb.auto_backup_dir(self.repo.db_path)
+        os.makedirs(folder, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
     # -- Benutzerdaten sichern / wiederherstellen -----------------------------
 

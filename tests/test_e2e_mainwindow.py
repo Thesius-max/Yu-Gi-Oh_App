@@ -613,6 +613,27 @@ class DataMenuFlowTests(E2ETestCase):
     """Menue 'Daten': Kartendaten-Update im Hintergrund-Thread (ohne Netz),
     Benutzerdaten sichern/wiederherstellen."""
 
+    def test_auto_backup_menu(self):
+        w = self.window()
+        # Test-Instanzen (ohne restore_session) sichern nie von selbst.
+        self.assertFalse(w._auto_backup_action.isChecked())
+        folder = ydb.auto_backup_dir(self.db)
+        self.assertFalse(os.path.exists(folder))
+        w._auto_backup_action.setChecked(True)       # Einschalten sichert sofort
+        pump()
+        backups = ydb.list_auto_backups(self.db)
+        self.assertEqual(len(backups), 1)
+        self.assertTrue(w.statusBar().currentMessage().startswith(
+            "Automatische Sicherung angelegt"))
+        w.run_auto_backup()                          # heute schon gesichert
+        pump()
+        self.assertEqual(len(ydb.list_auto_backups(self.db)), 1)
+        opened = []
+        with mock.patch("yugioh_gui.mainwindow.QDesktopServices.openUrl", opened.append):
+            w._backup_folder_action.trigger()
+        self.assertEqual(os.path.normcase(opened[0].toLocalFile()),
+                         os.path.normcase(folder.replace("\\", "/")))
+
     def test_backup_and_restore_user_data(self):
         w = self.window()
         self.use_deck(w)

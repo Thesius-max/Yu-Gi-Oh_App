@@ -11,11 +11,15 @@ Editoren entstehen erst beim Bearbeiten (Delegates statt Widgets je Zeile
 
 from __future__ import annotations
 
+import html
+import os
+
 from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton,
+    QRadioButton, QSpinBox,
     QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget
 )
@@ -38,6 +42,9 @@ from .theme import GROUP_HEADER_BG, GROUP_HEADER_FG, UNTRANSLATED_FG
 # ---------------------------------------------------------------------------
 # Sammlungsverwaltung (eigener Tab)
 # ---------------------------------------------------------------------------
+
+# Sicherung der DB vor "Sammlung ersetzen" (neben der DB, je Import ueberschrieben).
+IMPORT_BACKUP_SUFFIX = ".bak-vor-import"
 
 class _QuantityDelegate(QStyledItemDelegate):
     """Spinbox-Editor *nach Bedarf* fuer Mengen-Spalten -- statt eines
@@ -150,15 +157,51 @@ class _RarityDelegate(QStyledItemDelegate):
         model.setData(index, editor.currentText().strip(), Qt.ItemDataRole.EditRole)
 
 
+class _ChoiceDelegate(QStyledItemDelegate):
+    """Editierbare Auswahl mit Kuerzel + Langname ('NM — Near Mint');
+    gespeichert wird das Kuerzel, eigener Text bleibt moeglich, leer = keine
+    Angabe. Fuer Edition und Zustand eines Drucks."""
+
+    def __init__(self, parent, choices):
+        super().__init__(parent)
+        self.choices = tuple(choices)
+
+    def createEditor(self, parent, option, index):
+        cb = QComboBox(parent)
+        cb.setEditable(True)
+        cb.setFrame(False)
+        cb.addItem("", "")
+        for key, label in self.choices:
+            cb.addItem(f"{key} — {label}", key)
+        return cb
+
+    def setEditorData(self, editor, index):
+        value = index.data(Qt.ItemDataRole.EditRole) or ""
+        idx = editor.findData(value)
+        if idx >= 0:
+            editor.setCurrentIndex(idx)
+        else:
+            editor.setEditText(value)
+
+    def setModelData(self, editor, model, index):
+        text = editor.currentText().strip()
+        idx = editor.findText(text)
+        value = editor.itemData(idx) if idx >= 0 else text.split(" — ")[0].strip()
+        model.setData(index, value or "", Qt.ItemDataRole.EditRole)
+
+
 class CollectionPrintsDialog(QDialog):
-    """Die Drucke einer Karte pflegen: Set, Sprache, Seltenheit und Menge je Druck
-    (Edition/Zustand/Notiz nur Anzeige), Druck hinzufuegen oder entfernen.
+    """Die Drucke einer Karte pflegen: Set, Sprache, Seltenheit, Menge,
+    Edition, Zustand und Notiz je Druck; Druck hinzufuegen oder entfernen.
     Schreibt sofort; macht ein Set-/Sprach-/Seltenheitswechsel einen Druck zu einem
     vorhandenen, werden beide zusammengefuehrt. 'changed' meldet dem
     Aufrufer, dass die Sammlung neu zu laden ist."""
 
     COLUMNS = ["Set", "Sprache", "Seltenheit", "Menge", "Edition", "Zustand", "Notiz"]
-    COL_SET, COL_LANG, COL_RARITY, COL_QTY = 0, 1, 2, 3
+    COL_SET, COL_LANG, COL_RARITY, COL_QTY, COL_EDITION, COL_CONDITION, COL_NOTES =         range(7)
+    # Spalten, die zur Identitaet eines Drucks gehoeren (Aenderung kann
+    # zusammenfuehren); die Notiz gehoert nicht dazu.
+    _IDENTITY_COLS = (0, 1, 2, 4, 5)
 
     def __init__(self, repo: CardRepository, card_id: int, parent=None):
         super().__init__(parent)
@@ -189,6 +232,10 @@ class CollectionPrintsDialog(QDialog):
             self.COL_RARITY,
             _RarityDelegate(self.table, repo.db_path, self._rarity_context))
         self.table.setItemDelegateForColumn(self.COL_QTY, _QuantityDelegate(self.table))
+        self.table.setItemDelegateForColumn(
+            self.COL_EDITION, _ChoiceDelegate(self.table, ydb.PRINT_EDITIONS))
+        self.table.setItemDelegateForColumn(
+            self.COL_CONDITION, _ChoiceDelegate(self.table, ydb.PRINT_CONDITIONS))
         self.table.horizontalHeader().setSectionResizeMode(
             self.COL_SET, QHeaderView.ResizeMode.Stretch)
         self.table.itemChanged.connect(self._on_item_changed)
@@ -207,7 +254,7 @@ class CollectionPrintsDialog(QDialog):
         lay.addLayout(add_row)
 
         row = QHBoxLayout()
-        hint = QLabel("Doppelklick auf Set, Sprache, Seltenheit oder Menge zum Ändern.")
+        hint = QLabel("Doppelklick auf eine Zelle zum Ändern.")
         hint.setObjectName("HintLabel")
         row.addWidget(hint, stretch=1)
         self.remove_btn = QPushButton("Druck entfernen")
@@ -248,8 +295,6 @@ class CollectionPrintsDialog(QDialog):
                         item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     else:
                         item.setText(value)
-                    if col > self.COL_QTY:
-                        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     self.table.setItem(r, col, item)
                 self.table.item(r, self.COL_SET).setData(
                     Qt.ItemDataRole.UserRole, p["entry_id"])
@@ -276,17 +321,24 @@ class CollectionPrintsDialog(QDialog):
                 self.changed = True
                 QTimer.singleShot(0, lambda: self.reload(entry_id))
             return
-        if item.column() not in (self.COL_SET, self.COL_LANG, self.COL_RARITY):
+        if item.column() == self.COL_NOTES:
+            ydb.set_collection_notes(self.repo.db_path, entry_id, item.text())
+            self.changed = True
             return
-        code = self.table.item(row, self.COL_SET).text().strip() or None
-        lang = self.table.item(row, self.COL_LANG).text().strip() or None
-        rarity = self.table.item(row, self.COL_RARITY).text().strip() or None
+        if item.column() not in self._IDENTITY_COLS:
+            return
+
+        def text(col):
+            return self.table.item(row, col).text().strip() or None
+
+        code, lang, rarity = text(self.COL_SET), text(self.COL_LANG), text(self.COL_RARITY)
         if item.column() == self.COL_LANG:
             code = ydb.localize_set_code(code, lang)
         elif code and not lang and ydb.localize_set_code(code, "EN") != code:
             lang = "DE"                       # deutscher Code ohne Sprache
-        kept = ydb.update_collection_print(self.repo.db_path, entry_id, code, lang,
-                                           rarity=rarity)
+        kept = ydb.update_collection_print(
+            self.repo.db_path, entry_id, code, lang, rarity=rarity,
+            edition=text(self.COL_EDITION), condition=text(self.COL_CONDITION))
         self.changed = True
         # Nicht im itemChanged-Handler die Tabelle umbauen -- erst danach.
         QTimer.singleShot(0, lambda: self.reload(kept))
@@ -340,6 +392,7 @@ class SetOverviewDialog(QDialog):
         self.setWindowTitle("Sammlung je Set")
         self.resize(720, 520)
         self.chosen: str | None = None
+        self.repo = repo
         self._sets = ydb.collection_set_overview(repo.db_path)
         lay = QVBoxLayout(self)
         info = QLabel(
@@ -369,10 +422,15 @@ class SetOverviewDialog(QDialog):
         lay.addWidget(self.table, stretch=1)
         row = QHBoxLayout()
         row.addStretch()
+        self.missing_btn = QPushButton("Fehlende Karten…")
+        self.missing_btn.setToolTip("Karten des gewählten Sets, die dir noch fehlen")
+        self.missing_btn.clicked.connect(
+            lambda: self.open_missing(self.table.currentRow()))
         show_btn = QPushButton("Sammlung zeigen")
         show_btn.clicked.connect(lambda: self._choose(self.table.currentRow()))
         close = QPushButton("Schließen")
         close.clicked.connect(self.reject)
+        row.addWidget(self.missing_btn)
         row.addWidget(show_btn)
         row.addWidget(close)
         lay.addLayout(row)
@@ -409,6 +467,155 @@ class SetOverviewDialog(QDialog):
         self.chosen = self.table.item(row, 0).text()
         self.accept()
 
+    def open_missing(self, row: int) -> None:
+        """Fehlende Karten des Sets in Zeile 'row' zeigen."""
+        if row < 0 or self.table.item(row, 0) is None:
+            return
+        dlg = SetMissingDialog(self.repo, self.table.item(row, 0).text(), self)
+        dlg.exec()
+        dlg.deleteLater()
+
+
+class SetMissingDialog(QDialog):
+    """Karten eines Sets, die in der Sammlung fehlen (kein Druck vorhanden):
+    Set-Nummer, Name, Seltenheiten. Doppelklick zeigt die Karte, Export als
+    .txt/.pdf oder .csv (z. B. als Kaufliste)."""
+
+    COLUMNS = ["Set-Nr.", "Name", "Seltenheiten"]
+
+    def __init__(self, repo: CardRepository, prefix: str, parent=None):
+        super().__init__(parent)
+        self.repo = repo
+        self.prefix = prefix
+        self.cards = ydb.set_missing_cards(repo.db_path, prefix)
+        self.setWindowTitle(f"Fehlende Karten — {prefix}")
+        self.resize(720, 520)
+        lay = QVBoxLayout(self)
+        self.info = QLabel(
+            f"{len(self.cards)} Karte(n) aus {prefix} fehlen in deiner Sammlung."
+            if self.cards else f"Du besitzt alle Karten aus {prefix}.")
+        lay.addWidget(self.info)
+        self.table = QTableWidget(len(self.cards), len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        self.table.setColumnWidth(0, 120)
+        self.table.setColumnWidth(2, 220)
+        for r, c in enumerate(self.cards):
+            cells = (", ".join(c["codes"]), c["name"],
+                     ", ".join(ydb.rarity_short(x) for x in c["rarities"]))
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if col == 1:
+                    item.setData(Qt.ItemDataRole.UserRole, c["card_id"])
+                    item.setToolTip(c["name_en"])
+                if col == 2:
+                    item.setToolTip(", ".join(c["rarities"]))
+                self.table.setItem(r, col, item)
+        self.table.cellDoubleClicked.connect(self._open_card)
+        lay.addWidget(self.table, stretch=1)
+        row = QHBoxLayout()
+        row.addStretch()
+        self.export_btn = QPushButton("Exportieren…")
+        self.export_btn.setEnabled(bool(self.cards))
+        self.export_btn.clicked.connect(self._export)
+        close = QPushButton("Schließen")
+        close.clicked.connect(self.accept)
+        row.addWidget(self.export_btn)
+        row.addWidget(close)
+        lay.addLayout(row)
+
+    def _open_card(self, row: int, _col: int = 0) -> None:
+        item = self.table.item(row, 1)
+        if item is not None:
+            navigation.open_card(item.data(Qt.ItemDataRole.UserRole))
+
+    def _export(self) -> None:
+        path, selected = QFileDialog.getSaveFileName(
+            self, "Fehlende Karten exportieren", f"fehlend-{self.prefix}.txt",
+            "Textdatei (*.txt);;PDF-Datei (*.pdf);;CSV für Excel (*.csv)")
+        if not path:
+            return
+        path, ext = resolve_export_path(
+            path, selected, {"PDF": ".pdf", "CSV": ".csv", "Text": ".txt"}, ".txt")
+        try:
+            if ext == ".csv":
+                write_csv_file(path, ydb.export_set_missing_csv(self.repo.db_path, self.prefix))
+            else:
+                text = ydb.export_set_missing_text(self.repo.db_path, self.prefix)
+                (write_text_pdf if ext == ".pdf" else write_text_file)(path, text)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Export fehlgeschlagen", str(exc))
+            return
+        navigation.show_status(f"Fehlende Karten exportiert nach {path}")
+
+
+_IMPORT_FIELD_DE = {
+    "quantity": "Anzahl", "passcode": "Passcode", "name": "Name",
+    "name_en": "Name (EN)", "set_code": "Set", "language": "Sprache",
+    "rarity": "Seltenheit", "edition": "Edition", "condition": "Zustand",
+    "notes": "Notizen", "prints": "Drucke",
+}
+
+
+class CollectionImportDialog(QDialog):
+    """Vorschau eines CSV-Imports: was erkannt wurde, welche Zeilen keiner
+    Karte zugeordnet werden konnten, und die Wahl Hinzufuegen / Ersetzen.
+    'replace' sagt dem Aufrufer, welcher Modus gewaehlt wurde."""
+
+    def __init__(self, report: dict, path: str, parent=None):
+        super().__init__(parent)
+        self.report = report
+        self.replace = False
+        self.setWindowTitle("Sammlung importieren")
+        self.resize(640, 460)
+        lay = QVBoxLayout(self)
+        columns = ", ".join(_IMPORT_FIELD_DE.get(c, c) for c in report["columns"])
+        summary = QLabel(
+            f"<b>{html.escape(os.path.basename(path))}</b><br>"
+            f"Erkannt: {report['cards']} Karten · {report['copies']} Exemplare "
+            f"in {len(report['prints'])} Druck(en)<br>"
+            f"Spalten: {html.escape(columns)}")
+        summary.setWordWrap(True)
+        lay.addWidget(summary)
+        problems = ([f"Zeile {n}: keine Karte gefunden — {t}" for n, t in report["unknown"]]
+                    + [f"Zeile {n}: ungültige Anzahl — {t}" for n, t in report["invalid"]])
+        self.problems = problems
+        if problems:
+            lay.addWidget(QLabel(f"{len(problems)} Zeile(n) werden übersprungen:"))
+            lst = QListWidget()
+            lst.addItems(problems)
+            lay.addWidget(lst, stretch=1)
+        else:
+            lay.addStretch(1)
+        self.add_radio = QRadioButton(
+            "Zur Sammlung hinzufügen (gleiche Drucke werden zusammengezählt)")
+        self.replace_radio = QRadioButton(
+            "Sammlung ersetzen (die jetzige Datenbank wird vorher gesichert)")
+        self.add_radio.setChecked(True)
+        lay.addWidget(self.add_radio)
+        lay.addWidget(self.replace_radio)
+        row = QHBoxLayout()
+        row.addStretch()
+        self.ok_btn = QPushButton("Importieren")
+        self.ok_btn.setEnabled(bool(report["prints"]))
+        self.ok_btn.clicked.connect(self._accept)
+        cancel = QPushButton("Abbrechen")
+        cancel.clicked.connect(self.reject)
+        row.addWidget(self.ok_btn)
+        row.addWidget(cancel)
+        lay.addLayout(row)
+
+    def _accept(self) -> None:
+        self.replace = self.replace_radio.isChecked()
+        self.accept()
+
 
 class CollectionView(QWidget):
     COLUMNS = ["Name", "Menge", "Drucke"]
@@ -431,6 +638,10 @@ class CollectionView(QWidget):
         self.reset_btn = QPushButton("Zurücksetzen")
         self.reset_btn.setToolTip("Alle Filter der Sammlung leeren")
         self.reset_btn.clicked.connect(self.reset_filters)
+        import_btn = QPushButton("Importieren…")
+        import_btn.setToolTip("Sammlung aus einer CSV-Datei einlesen "
+                              "(z. B. dem eigenen CSV-Export)")
+        import_btn.clicked.connect(self._import)
         sets_btn = QPushButton("Sets…")
         sets_btn.setToolTip("Sammlung je Set: wie viele Karten eines Sets du besitzt")
         sets_btn.clicked.connect(self.open_set_overview)
@@ -439,6 +650,7 @@ class CollectionView(QWidget):
         toolbar.addWidget(self.summary, stretch=1)
         toolbar.addWidget(self.reset_btn)
         toolbar.addWidget(sets_btn)
+        toolbar.addWidget(import_btn)
         toolbar.addWidget(export_btn)
         toolbar.addWidget(refresh_btn)
         toolbar.addWidget(self.remove_btn)
@@ -916,6 +1128,47 @@ class CollectionView(QWidget):
             return
         self.summary.setText(f"Sammlung exportiert nach {path}")
         navigation.show_status(f"Sammlung exportiert nach {path}")
+
+    def _import(self) -> None:
+        """CSV auswaehlen, Vorschau zeigen, dann hinzufuegen oder ersetzen."""
+        if not self.repo.exists():
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Sammlung importieren", "",
+            "CSV-Datei (*.csv *.txt);;Alle Dateien (*)")
+        if path:
+            self.import_csv(path)
+
+    def import_csv(self, path: str) -> None:
+        try:
+            report = ydb.parse_collection_csv(
+                self.repo.db_path, ydb.read_collection_csv(path))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Import nicht möglich", str(exc))
+            return
+        dlg = CollectionImportDialog(report, path, self)
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        replace = dlg.replace
+        dlg.deleteLater()
+        if not accepted:
+            return
+        try:
+            if replace:
+                ydb.create_backup(self.repo.db_path,
+                                  self.repo.db_path + IMPORT_BACKUP_SUFFIX)
+            copies = ydb.import_collection_rows(
+                self.repo.db_path, report["prints"], replace=replace)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Import fehlgeschlagen", str(exc))
+            return
+        self.refresh()
+        mode = "ersetzt" if replace else "ergänzt"
+        msg = f"Sammlung {mode}: {report['cards']} Karten, {copies} Exemplare importiert"
+        skipped = len(report["unknown"]) + len(report["invalid"])
+        if skipped:
+            msg += f", {skipped} Zeile(n) übersprungen"
+        navigation.show_status(msg)
+        self.last_import_message = msg
 
     def _update_summary(self) -> None:
         entries, unique, total, untranslated = ydb.collection_summary_stats(

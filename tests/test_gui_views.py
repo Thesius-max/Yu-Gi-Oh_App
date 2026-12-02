@@ -824,6 +824,130 @@ class CollectionViewTests(_ViewTestCase):
                                  ydb.list_collection_cards(self.db, text=prefix + "-")})
         self.assertEqual(len(shown), sets[0]["owned"])
 
+    def test_prints_dialog_edition_condition_notes(self):
+        from yugioh_gui.collection import CollectionPrintsDialog
+        from tests._support import pump
+        cid = self.unowned_ids(1)[0]
+        a = ydb.add_to_collection(self.db, cid, 1)
+        b = ydb.add_to_collection(self.db, cid, 2, edition="1st", condition="NM")
+        dlg = self.track(CollectionPrintsDialog(self.repo, cid))
+
+        def row_of(entry):
+            return next(r for r in range(dlg.table.rowCount()) if dlg._entry_at(r) == entry)
+
+        # Auswahl mit Kuerzel + Langname, gespeichert wird das Kuerzel.
+        delegate = dlg.table.itemDelegateForColumn(dlg.COL_CONDITION)
+        index = dlg.table.model().index(row_of(a), dlg.COL_CONDITION)
+        editor = delegate.createEditor(dlg.table, None, index)
+        self.assertIn("NM — Near Mint", [editor.itemText(i) for i in range(editor.count())])
+        editor.setCurrentIndex(editor.findData("EX"))
+        delegate.setModelData(editor, dlg.table.model(), index)
+        editor.deleteLater()
+        pump()
+        self.assertEqual(self.scalar("SELECT condition FROM collection WHERE entry_id = ?",
+                                     (a,)), "EX")
+        # Eigener Text bleibt moeglich.
+        editor = delegate.createEditor(dlg.table, None, index)
+        editor.setEditText("leicht verbogen")
+        delegate.setModelData(editor, dlg.table.model(), index)
+        editor.deleteLater()
+        pump()
+        self.assertEqual(self.scalar("SELECT condition FROM collection WHERE entry_id = ?",
+                                     (a,)), "leicht verbogen")
+        # Notiz: kein Zusammenfuehren, kein Neuaufbau noetig.
+        dlg.table.item(row_of(a), dlg.COL_NOTES).setText("Tauschordner")
+        self.assertEqual(self.scalar("SELECT notes FROM collection WHERE entry_id = ?",
+                                     (a,)), "Tauschordner")
+        # Edition + Zustand wie b -> zusammengefuehrt.
+        dlg.table.item(row_of(a), dlg.COL_EDITION).setData(Qt.ItemDataRole.EditRole, "1st")
+        pump()
+        dlg.table.item(row_of(a), dlg.COL_CONDITION).setData(Qt.ItemDataRole.EditRole, "NM")
+        pump()
+        self.assertEqual(dlg.table.rowCount(), 1)
+        self.assertEqual(tuple(self.query("SELECT entry_id, quantity, notes FROM collection "
+                                          "WHERE card_id = ?", (cid,))[0]),
+                         (b, 3, "Tauschordner"))
+        self.assertTrue(dlg.changed)
+
+    def test_set_missing_dialog(self):
+        from yugioh_gui.collection import SetMissingDialog, SetOverviewDialog
+        sets = [s for s in ydb.collection_set_overview(self.db) if s["owned"] < s["total"]]
+        if not sets:
+            self.skipTest("kein unvollstaendiges Set")
+        prefix = sets[0]["prefix"]
+        overview = self.track(SetOverviewDialog(self.repo))
+        row = next(r for r in range(overview.table.rowCount())
+                   if overview.table.item(r, 0).text() == prefix)
+        seen = []
+        self.ui.dialogs["SetMissingDialog"] = lambda d: seen.append(d.table.rowCount()) or 0
+        overview.open_missing(row)
+        missing = ydb.set_missing_cards(self.db, prefix)
+        self.assertEqual(seen, [len(missing)])
+        dlg = self.track(SetMissingDialog(self.repo, prefix))
+        self.assertEqual(dlg.table.item(0, 1).text(), missing[0]["name"])
+        self.assertIn(str(len(missing)), dlg.info.text())
+        # Doppelklick oeffnet die Karte (Navigation).
+        opened = []
+        from yugioh_gui import navigation
+        navigation.set_card_opener(opened.append)
+        self.addCleanup(navigation.set_card_opener, None)
+        dlg._open_card(0)
+        self.assertEqual(opened, [missing[0]["card_id"]])
+        # Export als CSV.
+        path = os.path.join(self._dir, "fehlend")
+        self.ui.save_paths.append((path, "CSV für Excel (*.csv)"))
+        dlg.export_btn.click()
+        with open(path + ".csv", encoding="utf-8-sig") as fh:
+            self.assertEqual(len(fh.read().strip().splitlines()), len(missing) + 1)
+
+    def test_import_csv_add_and_replace(self):
+        from yugioh_gui.collection import IMPORT_BACKUP_SUFFIX
+        view = self.track(CollectionView(self.repo))
+        before = ydb.collection_stats(self.db)
+        path = os.path.join(self._dir, "export.csv")
+        with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+            fh.write(ydb.export_collection_csv(self.db))
+            fh.write("1;Gibt es nicht;;;;;;;;;;;;;\r\n")
+        # Abbrechen: nichts passiert.
+        view.import_csv(path)
+        self.assertEqual(self.ui.unexpected, ["CollectionImportDialog"])
+        self.ui.unexpected.clear()
+        self.assertEqual(ydb.collection_stats(self.db), before)
+
+        reports = []
+
+        def add(dlg):
+            reports.append((len(dlg.problems), dlg.ok_btn.isEnabled()))
+            dlg._accept()
+            return QDialog.DialogCode.Accepted
+        self.ui.dialogs["CollectionImportDialog"] = add
+        view.import_csv(path)
+        self.assertEqual(reports, [(1, True)])
+        self.assertEqual(ydb.collection_stats(self.db)[2], 2 * before[2])
+        self.assertIn("1 Zeile(n) übersprungen", view.last_import_message)
+
+        def replace(dlg):
+            dlg.replace_radio.setChecked(True)
+            dlg._accept()
+            return QDialog.DialogCode.Accepted
+        self.ui.dialogs["CollectionImportDialog"] = replace
+        view.import_csv(path)
+        self.assertEqual(ydb.collection_stats(self.db), before)
+        self.assertTrue(os.path.isfile(self.db + IMPORT_BACKUP_SUFFIX))
+        # Die Sicherung haelt den Stand VOR dem Ersetzen (doppelte Mengen).
+        self.assertEqual(ydb.collection_stats(self.db + IMPORT_BACKUP_SUFFIX)[2],
+                         2 * before[2])
+        shown = {view._card_id_at(r) for r in self._data_rows(view)}
+        self.assertEqual(len(shown), before[1])
+
+        # Datei ohne Kartenspalte: Warnung, kein Dialog.
+        bad = os.path.join(self._dir, "kaputt.csv")
+        with open(bad, "w", encoding="utf-8") as fh:
+            fh.write("a;b\n1;2\n")
+        view.import_csv(bad)
+        self.assertIn("Import nicht möglich", self.ui.titles())
+        self.assertEqual(ydb.collection_stats(self.db), before)
+
     def test_prints_dialog_rarity(self):
         from yugioh_gui.collection import CollectionPrintsDialog
         from tests._support import pump

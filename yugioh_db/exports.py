@@ -21,7 +21,9 @@ from .analysis import deck_consistency
 from .cards import (
     COLLECTION_CLASS_LABEL, COLLECTION_CLASS_ORDER, card_category, collection_class,
 )
-from .collection import list_collection_cards, prints_summary
+from .collection import (
+    collection_set_overview, list_collection_cards, prints_summary, set_missing_cards,
+)
 from .combos import (
     COMBO_ROLES, ROLE_LABEL, combo_cards, combo_coverage, combo_steps,
     combo_variants, combos_for_deck, deck_role_summary, get_combo,
@@ -678,3 +680,36 @@ def export_shopping_list_csv(db_path: str) -> str:
         + [i["needed"], i["owned"], _decks_text(i)]
         for i in items
     ])
+
+
+# -- Fehlende Karten eines Sets ----------------------------------------------
+
+def _set_title(db_path: str, prefix: str) -> str:
+    for s in collection_set_overview(db_path):
+        if s["prefix"] == prefix.strip().rstrip("-").upper():
+            return f"{s['prefix']} — {s['name']} ({s['owned']}/{s['total']})"
+    return prefix.strip().rstrip("-").upper()
+
+
+def export_set_missing_text(db_path: str, prefix: str) -> str:
+    """Fehlende Karten eines Sets als lesbare Liste (Set-Nummer, Name,
+    Seltenheiten) -- z. B. zum Mitnehmen beim Kartenkauf."""
+    cards = set_missing_cards(db_path, prefix)
+    out = [f"Fehlende Karten: {_set_title(db_path, prefix)}",
+           f"Stand: {datetime.date.today().strftime('%d.%m.%Y')} · "
+           f"{len(cards)} Karte(n) fehlen", ""]
+    for c in cards:
+        rar = f"  [{', '.join(c['rarities'])}]" if c["rarities"] else ""
+        out.append(f"  {', '.join(c['codes'])}  {c['name']}{rar}")
+    if not cards:
+        out.append("  (keine — das Set ist vollständig)")
+    return "\n".join(out) + "\n"
+
+
+def export_set_missing_csv(db_path: str, prefix: str) -> str:
+    """Fehlende Karten eines Sets als CSV (Semikolon, fuer Excel)."""
+    return _to_csv(
+        ("Set-Nummer", "Name", "Name (EN)", "Passcode", "Seltenheiten"),
+        [[", ".join(c["codes"]), c["name"], c["name_en"], c["card_id"],
+          ", ".join(c["rarities"])] for c in set_missing_cards(db_path, prefix)],
+    )

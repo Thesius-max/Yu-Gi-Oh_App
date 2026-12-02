@@ -10,7 +10,9 @@ Wiederherstellen ggf. Kartendaten aktualisieren).
 from __future__ import annotations
 
 import contextlib
+import datetime
 import os
+import re
 import sqlite3
 from typing import Optional
 from urllib.parse import quote as _quote
@@ -128,3 +130,75 @@ def restore_backup(db_path: str, source: str) -> Optional[str]:
     _copy_db(source, db_path)
     ensure_schema(db_path)
     return pre
+
+
+# -- Automatische Sicherung ----------------------------------------------------
+
+AUTO_BACKUP_DIR = "Sicherungen"
+AUTO_BACKUP_PREFIX = "auto-"
+AUTO_BACKUP_INTERVAL_DAYS = 7
+AUTO_BACKUP_KEEP = 5
+_AUTO_RE = re.compile(r"^auto-(\d{4}-\d{2}-\d{2})\.sqlite3$")
+
+
+def auto_backup_dir(db_path: str) -> str:
+    """Ordner der automatischen Sicherungen: 'Sicherungen' neben der DB."""
+    return os.path.join(os.path.dirname(os.path.abspath(db_path)), AUTO_BACKUP_DIR)
+
+
+def list_auto_backups(db_path: str, folder: Optional[str] = None) -> list[dict]:
+    """Automatische Sicherungen, neueste zuerst: [{'path', 'date'}]."""
+    folder = folder or auto_backup_dir(db_path)
+    out = []
+    with contextlib.suppress(FileNotFoundError):
+        for name in os.listdir(folder):
+            m = _AUTO_RE.match(name)
+            if not m:
+                continue
+            try:
+                day = datetime.date.fromisoformat(m.group(1))
+            except ValueError:
+                continue
+            out.append({"path": os.path.join(folder, name), "date": day})
+    out.sort(key=lambda b: b["date"], reverse=True)
+    return out
+
+
+def _has_user_data(db_path: str) -> bool:
+    conn = sqlite3.connect(f"file:{_uri_path(db_path)}?mode=ro", uri=True)
+    try:
+        for table in ("collection", "decks", "combos", "card_translations",
+                      "card_rulings"):
+            try:
+                if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+                    return True
+            except sqlite3.OperationalError:
+                pass
+        return False
+    finally:
+        conn.close()
+
+
+def auto_backup(db_path: str, folder: Optional[str] = None,
+                interval_days: int = AUTO_BACKUP_INTERVAL_DAYS,
+                keep: int = AUTO_BACKUP_KEEP,
+                today: Optional[datetime.date] = None) -> Optional[str]:
+    """Automatische Sicherung, hoechstens alle interval_days Tage: schreibt
+    'auto-JJJJ-MM-TT.sqlite3' in den Sicherungsordner und behaelt nur die
+    juengsten 'keep' automatischen Sicherungen (eigene, von Hand angelegte
+    Dateien dort bleiben unangetastet). Ohne Benutzerdaten keine Sicherung.
+    Rueckgabe: Pfad der neuen Sicherung oder None (nicht faellig)."""
+    if not os.path.exists(db_path) or not _has_user_data(db_path):
+        return None
+    today = today or datetime.date.today()
+    folder = folder or auto_backup_dir(db_path)
+    existing = list_auto_backups(db_path, folder)
+    if existing and (today - existing[0]["date"]).days < interval_days:
+        return None
+    os.makedirs(folder, exist_ok=True)
+    target = create_backup(
+        db_path, os.path.join(folder, f"{AUTO_BACKUP_PREFIX}{today.isoformat()}.sqlite3"))
+    for old in list_auto_backups(db_path, folder)[max(keep, 1):]:
+        with contextlib.suppress(OSError):
+            os.remove(old["path"])
+    return target

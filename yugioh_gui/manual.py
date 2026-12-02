@@ -197,10 +197,11 @@ im Suche-Tab folgen bei einer Texteingabe der Relevanz.
   (Auswahl aus den bekannten Drucken, eigener Code geht auch), **Sprache**
   (schreibt den Set-Code um), **Seltenheit** (die Seltenheiten, in denen es
   die Karte in diesem Set gibt, z. B. Secret Rare; in der Liste abgekürzt
-  als ScR) und **Menge**, fügst mit **+ Druck** weitere
-  hinzu oder entfernst einzelne. Wird ein Druck dadurch zu einem, den es
-  schon gibt, werden beide **zusammengeführt** (Mengen addiert, Notizen
-  verbunden).
+  als ScR), **Menge**, **Edition** (1st, Unl, LE), **Zustand** (MT, NM, EX,
+  GD, LP, PL, PO — eigener Text geht auch) und eine **Notiz**, fügst mit
+  **+ Druck** weitere hinzu oder entfernst einzelne. Wird ein Druck dadurch
+  zu einem, den es schon gibt, werden beide **zusammengeführt** (Mengen
+  addiert, Notizen verbunden); die Notiz selbst führt nie zusammen.
 - **Kartenbild:** Maus über den Kartennamen zeigt eine Vorschau,
   **Doppelklick** auf den Namen öffnet die Kartendetails (inkl. ✎ DE).
 - **Exportieren…** — speichert die Sammlung als `.txt`, `.pdf`, Markdown
@@ -209,11 +210,26 @@ im Suche-Tab folgen bei einer Texteingabe der Relevanz.
   **immer ohne Effekttexte** exportiert — die gibt es nur beim Deck-Export.
   Sind Filter aktiv, wird nur die gefilterte Ansicht exportiert, sonst die
   gesamte Sammlung.
+- **Importieren…** — liest eine Sammlung aus einer **CSV-Datei** ein:
+  am einfachsten der eigene CSV-Export (die Spalte „Drucke“ wird wieder in
+  Set, Sprache, Seltenheit, Edition und Zustand zerlegt), aber auch eigene
+  Listen. Erkannt werden Spalten wie **Anzahl/Menge**, **Passcode**,
+  **Name** (deutsch oder englisch), **Set**, **Sprache**, **Seltenheit**,
+  **Edition**, **Zustand**, **Notizen**; Trennzeichen `;` `,` oder Tab. Eine
+  Vorschau zeigt, was erkannt wurde und welche Zeilen keiner Karte zugeordnet
+  werden konnten. Dann wählst du **Hinzufügen** (Mengen werden addiert —
+  einen eigenen Export so zweimal einzulesen verdoppelt also alles) oder
+  **Ersetzen** (die Sammlung wird durch die Datei ersetzt; vorher wird die
+  Datenbank als `yugioh.sqlite3.bak-vor-import` gesichert).
 - **Sets…** — zeigt je Set, wie viele seiner Karten du besitzt (`45/79`,
   in Prozent). „Besitz“ zählt jede Karte des Sets, egal aus welchem Druck;
   **„Druck aus dem Set“** zählt nur Drucke, die du genau diesem Set
   zugeordnet hast. Die Spaltenköpfe sortieren. Ein Doppelklick auf ein Set
-  filtert die Sammlung darauf.
+  filtert die Sammlung darauf. **Fehlende Karten…** listet die Karten des
+  gewählten Sets, die du in keinem Druck besitzt (Set-Nummer, Name,
+  Seltenheiten), und exportiert sie als `.txt`, `.pdf` oder `.csv` — etwa
+  als Kaufliste. (Die **Einkaufsliste** im Deck-Tab ist davon getrennt: sie
+  rechnet aus, was deinen Decks fehlt.)
 - **Aktualisieren** — Liste neu laden.
 - **Ausgewählte Karte entfernen** — nimmt die markierte Karte mit allen
   Drucken aus dem Bestand (einzelne Drucke entfernst du im Drucke-Dialog).
@@ -672,6 +688,13 @@ einfach unsichtbar.
   Sicherungen werden beim Wiederherstellen auf den aktuellen Stand gebracht.
   Die Kartendaten stammen danach aus der Sicherung — bei Bedarf einmal
   **Kartendaten aktualisieren…**.
+- **Automatisch sichern (wöchentlich)** — eingeschaltet (Standard) legt die
+  App beim Start höchstens einmal pro Woche eine Sicherung
+  `auto-JJJJ-MM-TT.sqlite3` im Ordner **Sicherungen** neben der Datenbank an
+  und behält die letzten fünf; ältere automatische Sicherungen werden
+  gelöscht, eigene Dateien in dem Ordner nie. **Sicherungsordner öffnen**
+  zeigt den Ordner; eine automatische Sicherung stellst du wie jede andere
+  über **Sicherung wiederherstellen…** zurück.
 """),
 
     ("Ansicht & Tastaturkürzel", """\

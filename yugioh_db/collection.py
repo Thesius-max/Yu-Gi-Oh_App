@@ -17,7 +17,7 @@ import sqlite3
 from typing import Optional
 
 from .cards import card_class_sql, collection_class
-from .schema import _conn, _like_contains
+from .schema import _conn, _like_contains, name_sort_key
 
 
 # ---------------------------------------------------------------------------
@@ -39,34 +39,74 @@ def add_to_collection(
     """Druck in den Bestand legen. Ein identischer Druck (Karte, Set,
     Seltenheit, Edition, Zustand, Sprache) wird aufgestockt statt
     dupliziert."""
-    rarity = (rarity or "").strip() or None
     with _conn(db_path) as conn:
-        # Identischen Druck zusammenfuehren (IS vergleicht NULL-sicher),
-        # statt einen zweiten Eintrag anzulegen.
-        existing = conn.execute(
-            """SELECT entry_id FROM collection
-               WHERE card_id = ? AND set_code IS ? AND rarity IS ?
-                 AND edition IS ? AND condition IS ? AND language IS ?""",
-            (card_id, set_code, rarity, edition, condition, language),
-        ).fetchone()
-        if existing:
-            entry_id = existing["entry_id"]
-            conn.execute(
-                "UPDATE collection SET quantity = quantity + ? WHERE entry_id = ?",
-                (quantity, entry_id),
-            )
-        else:
-            cur = conn.execute(
-                """INSERT INTO collection
-                   (card_id, quantity, set_code, rarity, edition, condition,
-                    language, notes)
-                   VALUES (?,?,?,?,?,?,?,?)""",
-                (card_id, quantity, set_code, rarity, edition, condition,
-                 language, notes),
-            )
-            entry_id = cur.lastrowid
+        entry_id = _add_print(conn, card_id, quantity, set_code=set_code,
+                              edition=edition, condition=condition,
+                              language=language, notes=notes, rarity=rarity)
         conn.commit()
         return entry_id
+
+
+def _clean(value) -> Optional[str]:
+    """Leere/Leerraum-Angaben eines Drucks als NULL speichern."""
+    if value is None:
+        return None
+    return str(value).strip() or None
+
+
+def _add_print(conn: sqlite3.Connection, card_id: int, quantity: int, *,
+               set_code=None, edition=None, condition=None, language=None,
+               notes=None, rarity=None) -> int:
+    """add_to_collection auf einer offenen Verbindung (ohne commit) -- auch
+    fuer den CSV-Import, der viele Drucke in einer Transaktion schreibt."""
+    set_code, edition, condition, language, rarity = (
+        _clean(v) for v in (set_code, edition, condition, language, rarity))
+    notes = _clean(notes)
+    # Identischen Druck zusammenfuehren (IS vergleicht NULL-sicher), statt
+    # einen zweiten Eintrag anzulegen.
+    existing = conn.execute(
+        """SELECT entry_id, notes FROM collection
+           WHERE card_id = ? AND set_code IS ? AND rarity IS ?
+             AND edition IS ? AND condition IS ? AND language IS ?""",
+        (card_id, set_code, rarity, edition, condition, language),
+    ).fetchone()
+    if existing:
+        merged = existing["notes"]
+        if notes and notes not in (merged or ""):
+            merged = "; ".join(n for n in (merged, notes) if n)
+        conn.execute(
+            "UPDATE collection SET quantity = quantity + ?, notes = ? "
+            "WHERE entry_id = ?",
+            (quantity, merged, existing["entry_id"]),
+        )
+        return existing["entry_id"]
+    cur = conn.execute(
+        """INSERT INTO collection
+           (card_id, quantity, set_code, rarity, edition, condition,
+            language, notes)
+           VALUES (?,?,?,?,?,?,?,?)""",
+        (card_id, quantity, set_code, rarity, edition, condition,
+         language, notes),
+    )
+    return cur.lastrowid
+
+
+def set_collection_notes(db_path: str, entry_id: int, notes: Optional[str]) -> None:
+    """Notiz eines Drucks setzen (leer = keine). Die Notiz gehoert nicht zur
+    Identitaet eines Drucks -- es wird nie zusammengefuehrt."""
+    with _conn(db_path) as conn:
+        conn.execute("UPDATE collection SET notes = ? WHERE entry_id = ?",
+                     (_clean(notes), entry_id))
+        conn.commit()
+
+
+# Edition und Zustand eines Drucks: gespeichert wird das Kuerzel (so steht es
+# auch in der Drucke-Aufschluesselung), die Auswahl zeigt den Langnamen.
+PRINT_EDITIONS = (("1st", "1st Edition"), ("Unl", "Unlimited"),
+                  ("LE", "Limited Edition"))
+PRINT_CONDITIONS = (("MT", "Mint"), ("NM", "Near Mint"), ("EX", "Excellent"),
+                    ("GD", "Good"), ("LP", "Light Played"), ("PL", "Played"),
+                    ("PO", "Poor"))
 
 
 # Sprachen eines Drucks (collection.language): Schluessel -> Anzeige.
@@ -163,11 +203,12 @@ _KEEP = object()
 
 def update_collection_print(
     db_path: str, entry_id: int, set_code: Optional[str],
-    language: Optional[str], rarity=_KEEP,
+    language: Optional[str], rarity=_KEEP, edition=_KEEP, condition=_KEEP,
 ) -> int:
-    """Set, Sprache und Seltenheit eines Sammlungseintrags aendern (rarity
-    weggelassen = unveraendert). Entsteht dadurch ein Druck, den es schon
-    gibt (Karte, Set, Seltenheit, Edition, Zustand, Sprache gleich),
+    """Set, Sprache, Seltenheit, Edition und Zustand eines Sammlungseintrags
+    aendern (rarity/edition/condition weggelassen = unveraendert). Entsteht
+    dadurch ein Druck, den es schon gibt (Karte, Set, Seltenheit, Edition,
+    Zustand, Sprache gleich),
     werden die Eintraege zusammengefuehrt: Mengen addiert, Notizen
     verbunden, der geaenderte Eintrag geloescht. Rueckgabe: die entry_id des
     verbleibenden Eintrags."""
@@ -179,22 +220,22 @@ def update_collection_print(
         ).fetchone()
         if cur is None:
             raise ValueError(f"Sammlungseintrag {entry_id} nicht gefunden.")
-        if rarity is _KEEP:
-            rarity = cur["rarity"]
-        rarity = (rarity or "").strip() or None
+        rarity = _clean(cur["rarity"] if rarity is _KEEP else rarity)
+        edition = _clean(cur["edition"] if edition is _KEEP else edition)
+        condition = _clean(cur["condition"] if condition is _KEEP else condition)
         twin = conn.execute(
             """SELECT entry_id, quantity, notes FROM collection
                WHERE card_id = ? AND set_code IS ? AND rarity IS ?
                  AND edition IS ? AND condition IS ? AND language IS ?
                  AND entry_id != ?""",
-            (cur["card_id"], set_code, rarity, cur["edition"],
-             cur["condition"], language, entry_id),
+            (cur["card_id"], set_code, rarity, edition, condition, language,
+             entry_id),
         ).fetchone()
         if twin is None:
             conn.execute(
-                "UPDATE collection SET set_code = ?, language = ?, rarity = ? "
-                "WHERE entry_id = ?",
-                (set_code, language, rarity, entry_id),
+                "UPDATE collection SET set_code = ?, language = ?, rarity = ?, "
+                "edition = ?, condition = ? WHERE entry_id = ?",
+                (set_code, language, rarity, edition, condition, entry_id),
             )
             result = entry_id
         else:
@@ -499,4 +540,40 @@ def collection_set_overview(db_path: str) -> list[dict]:
     # Bei gleichem Anteil die groesseren Sets zuerst (sonst fuehren
     # Dutzende 1/1-Promo-Sets die Liste an).
     out.sort(key=lambda s: (-s["pct"], -s["total"], s["name"].casefold(), s["prefix"]))
+    return out
+
+
+def set_missing_cards(db_path: str, prefix: str) -> list[dict]:
+    """Karten eines Sets (Kuerzel vor dem '-', z. B. RA01), die in der
+    Sammlung fehlen -- kein Druck irgendeines Sets vorhanden. Je Karte:
+    'card_id', 'name' (deutsch, sonst englisch), 'name_en', 'codes' (Set-
+    Nummern in diesem Set, englisch wie in den Kartendaten), 'rarities'.
+    Sortiert nach Set-Nummer, dann Name."""
+    prefix = (prefix or "").strip().rstrip("-").upper()
+    if not prefix:
+        return []
+    with _conn(db_path) as conn:
+        rows = conn.execute(
+            """SELECT cs.card_id, cs.set_code, cs.rarity,
+                      COALESCE(c.name_de, c.name) AS name, c.name AS name_en
+               FROM card_sets cs JOIN cards c ON c.id = cs.card_id
+               WHERE UPPER(cs.set_code) LIKE ?
+                 AND cs.card_id NOT IN (SELECT card_id FROM collection)""",
+            (prefix + "-%",),
+        ).fetchall()
+    cards: dict[int, dict] = {}
+    for r in rows:
+        card = cards.setdefault(r["card_id"], {
+            "card_id": r["card_id"], "name": r["name"], "name_en": r["name_en"],
+            "codes": [], "rarities": []})
+        if r["set_code"] and r["set_code"] not in card["codes"]:
+            card["codes"].append(r["set_code"])
+        if r["rarity"] and r["rarity"] not in card["rarities"]:
+            card["rarities"].append(r["rarity"])
+    out = list(cards.values())
+    for c in out:
+        c["codes"].sort()
+        c["rarities"].sort(key=str.casefold)
+    out.sort(key=lambda c: (c["codes"][0] if c["codes"] else "",
+                            name_sort_key(c["name"]), c["name"]))
     return out
