@@ -176,6 +176,32 @@ class RepositoryTests(QtTestCase):
         owned = {r[0] for r in self.query("SELECT card_id FROM collection")}
         rows = self.repo.query(only_collection=True, limit=5000)
         self.assertEqual({r["id"] for r in rows}, owned)
+        self.assertEqual({r["id"] for r in self.repo.query(ownership="owned", limit=5000)},
+                         owned)
+
+    def test_ownership_filters_and_wish_column(self):
+        owned = {r[0] for r in self.query("SELECT card_id FROM collection")}
+        not_owned = self.repo.query(ownership="not_owned", text="Drache", limit=5000)
+        self.assertTrue(not_owned)
+        self.assertFalse({r["id"] for r in not_owned} & owned)
+        # Frei verfuegbar: Bestand > Kopien in eigenen Decks.
+        free = {r["id"]: r["owned"] for r in self.repo.query(ownership="free", limit=5000)}
+        self.assertTrue(free)
+        self.assertLessEqual(set(free), owned)
+        for cid, n in free.items():
+            self.assertGreater(n, ydb.card_bound_in_decks(self.db, cid))
+        bound_all = [c for c in owned if c not in free]
+        for cid in bound_all[:20]:
+            n = self.scalar("SELECT SUM(quantity) FROM collection WHERE card_id = ?", (cid,))
+            self.assertLessEqual(n, ydb.card_bound_in_decks(self.db, cid))
+        # Wunschliste: Filter + Spalte 'wish'.
+        a, b = self.unowned_ids(2)
+        ydb.add_to_wishlist(self.db, a, 2)
+        ydb.add_to_wishlist(self.db, b)
+        rows = self.repo.query(ownership="wish", limit=5000)
+        self.assertEqual({r["id"]: r["wish"] for r in rows}, {a: 2, b: 1})
+        plain = self.repo.query(text=str(a), limit=5)
+        self.assertEqual([r["wish"] for r in plain if r["id"] == a], [2])
 
     def test_browse_order_and_limit(self):
         rows = self.repo.query()

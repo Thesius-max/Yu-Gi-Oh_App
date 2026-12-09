@@ -369,13 +369,16 @@ class DeckCorpusDiffDialog(QDialog):
 class ShoppingListDialog(QDialog):
     """Einkaufsliste: welche Karten fehlen, um alle eigenen Decks
     gleichzeitig aus dem Bestand zu bauen (Referenz-Decks zaehlen nicht).
-    Doppelklick zeigt die Karte, 'Exportieren…' schreibt .txt/.pdf/.md/.csv."""
+    Doppelklick zeigt die Karte, 'Exportieren…' schreibt .txt/.pdf/.md/.csv,
+    'Gekauft' bucht die markierten Karten mit ihrer Fehlmenge in die
+    Sammlung (Druck ohne Set; 'bought' zaehlt die gebuchten Karten)."""
 
     COLUMNS = ["Karte", "Fehlt", "Benötigt", "Im Bestand", "Decks"]
 
     def __init__(self, repo: CardRepository, parent=None):
         super().__init__(parent)
         self.repo = repo
+        self.bought = 0
         self.setWindowTitle("Einkaufsliste — eigene Decks und Wunschliste")
         self.resize(760, 520)
         lay = QVBoxLayout(self)
@@ -386,11 +389,13 @@ class ShoppingListDialog(QDialog):
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.table.cellDoubleClicked.connect(self._open_card)
+        self.table.itemSelectionChanged.connect(self._update_buttons)
         lay.addWidget(self.table, stretch=1)
         row = QHBoxLayout()
         hint = QLabel("Bedarf = alle eigenen Decks gleichzeitig aufgebaut "
@@ -399,6 +404,13 @@ class ShoppingListDialog(QDialog):
         hint.setWordWrap(True)
         hint.setObjectName("HintLabel")
         row.addWidget(hint, stretch=1)
+        self.bought_btn = QPushButton("Gekauft")
+        self.bought_btn.setToolTip(
+            "Markierte Karten mit ihrer Fehlmenge in die Sammlung buchen "
+            "(als Druck ohne Set — Set/Sprache später im Sammlung-Tab "
+            "über „Drucke“ setzen)")
+        self.bought_btn.clicked.connect(self.mark_bought)
+        row.addWidget(self.bought_btn)
         self.export_btn = QPushButton("Exportieren…")
         self.export_btn.clicked.connect(self._export)
         row.addWidget(self.export_btn)
@@ -416,6 +428,7 @@ class ShoppingListDialog(QDialog):
             self.table.insertRow(r)
             name = QTableWidgetItem(item["name"])
             name.setData(Qt.ItemDataRole.UserRole, item["card_id"])
+            name.setData(Qt.ItemDataRole.UserRole + 1, item["missing"])
             name.setToolTip("Doppelklick: Kartendetails")
             self.table.setItem(r, 0, name)
             for col, key in ((1, "missing"), (2, "needed"), (3, "owned")):
@@ -432,6 +445,44 @@ class ShoppingListDialog(QDialog):
             else "Es fehlt nichts — alle eigenen Decks sind aus dem Bestand "
                  "baubar, die Wunschliste ist erfüllt.")
         self.export_btn.setEnabled(bool(items))
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        self.bought_btn.setEnabled(bool(self._selected()))
+
+    def _selected(self) -> list[tuple[int, str, int]]:
+        """(card_id, Name, Fehlmenge) der markierten Zeilen."""
+        rows = sorted({i.row() for i in self.table.selectedIndexes()})
+        out = []
+        for r in rows:
+            item = self.table.item(r, 0)
+            if item is not None:
+                out.append((item.data(Qt.ItemDataRole.UserRole), item.text(),
+                            int(item.data(Qt.ItemDataRole.UserRole + 1))))
+        return out
+
+    def mark_bought(self) -> int:
+        """Markierte Karten nach Rueckfrage mit ihrer Fehlmenge in die
+        Sammlung buchen. Rueckgabe: Anzahl gebuchter Karten."""
+        chosen = self._selected()
+        if not chosen:
+            return 0
+        copies = sum(n for _c, _name, n in chosen)
+        what = (f"„{chosen[0][1]}“ ({copies}x)" if len(chosen) == 1
+                else f"{len(chosen)} Karten ({copies} Kopien)")
+        answer = QMessageBox.question(
+            self, "Gekauft",
+            f"{what} in die Sammlung buchen?\n\nDie Kopien kommen als Druck "
+            "ohne Set in den Bestand; Set und Sprache kannst du im "
+            "Sammlung-Tab über „Drucke“ nachtragen.")
+        if answer != QMessageBox.StandardButton.Yes:
+            return 0
+        for card_id, _name, n in chosen:
+            ydb.add_to_collection(self.repo.db_path, card_id, n)
+        self.bought += len(chosen)
+        self.reload()
+        navigation.show_status(f"In die Sammlung gebucht: {what}")
+        return len(chosen)
 
     def _open_card(self, row: int, _col: int) -> None:
         item = self.table.item(row, 0)

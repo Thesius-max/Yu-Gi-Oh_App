@@ -286,8 +286,52 @@ class DeckViewTests(_ViewTestCase):
         self.assertEqual(menus, {
             "Deck ▾": ["Umbenennen…", "Kopieren…", "Importieren…", "Exportieren…",
                        "Deck löschen…"],
-            "Werkzeuge ▾": ["Korpus…", "Vergleich…", "Einkaufsliste…"],
+            "Werkzeuge ▾": ["Korpus…", "Vergleich…", "Einkaufsliste…",
+                            "Fehlende Karten auf die Wunschliste"],
         })
+
+    def test_wish_shortages_and_star(self):
+        a, b = self.unowned_ids(2)
+        deck = ydb.create_deck(self.db, "AAA Wunsch")
+        ydb.add_card_to_deck(self.db, deck, a, count=2)
+        ydb.add_card_to_deck(self.db, deck, b, count=1)
+        ydb.add_to_collection(self.db, b, 1)            # b ist gedeckt
+        view = self._view(deck)
+        texts = lambda: [view.panels["main"].list.item(i).text()
+                         for i in range(view.panels["main"].list.count())]
+        self.assertFalse(any("★" in t for t in texts()))
+        view._wish_shortages()
+        self.assertEqual(ydb.wishlist_card_ids(self.db), {a: 2})
+        star = [t for t in texts() if "★" in t]
+        self.assertEqual(len(star), 1)
+        self.assertIn("⚠ fehlt 2", star[0])
+        view._wish_shortages()                           # zweimal: nichts Neues
+        self.assertEqual(ydb.wishlist_card_ids(self.db), {a: 2})
+
+    def test_shopping_list_bought(self):
+        from yugioh_gui.deck_dialogs import ShoppingListDialog
+        a, b = self.unowned_ids(2)
+        ydb.add_to_wishlist(self.db, a, 2)
+        ydb.add_to_wishlist(self.db, b, 1)
+        dlg = self.track(ShoppingListDialog(self.repo))
+        rows = {dlg.table.item(r, 0).data(Qt.ItemDataRole.UserRole): r
+                for r in range(dlg.table.rowCount())}
+        self.assertFalse(dlg.bought_btn.isEnabled())
+        dlg.table.selectRow(rows[a])
+        self.assertTrue(dlg.bought_btn.isEnabled())
+        self.ui.question = QMessageBox.StandardButton.No   # Abbruch
+        self.assertEqual(dlg.mark_bought(), 0)
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM collection WHERE card_id = ?", (a,)), 0)
+        self.ui.question = QMessageBox.StandardButton.Yes
+        self.assertEqual(dlg.mark_bought(), 1)
+        self.assertEqual(self.scalar(
+            "SELECT SUM(quantity) FROM collection WHERE card_id = ? AND set_code IS NULL", (a,)), 2)
+        ids = {dlg.table.item(r, 0).data(Qt.ItemDataRole.UserRole)
+               for r in range(dlg.table.rowCount())}
+        self.assertNotIn(a, ids)                         # Wunsch erfuellt -> weg
+        self.assertIn(b, ids)
+        self.assertEqual(dlg.bought, 1)
+        self.assertIn("„", self.ui.messages[-1][2])
 
     def test_rename_and_copy_deck(self):
         deck = ydb.create_deck(self.db, "AAA Alt")
@@ -1018,6 +1062,30 @@ class CollectionViewTests(_ViewTestCase):
         dlg.export_btn.click()
         with open(path + ".txt", encoding="utf-8") as fh:
             self.assertIn("behalten: mindestens 3 je Karte", fh.read())
+
+    def test_collection_and_search_show_wish_star(self):
+        from yugioh_gui.search import SearchView, WISH_MARK
+        owned = ydb.list_collection_cards(self.db)[0]
+        ydb.add_to_wishlist(self.db, owned["card_id"], owned["quantity"] + 1)
+        view = self.track(CollectionView(self.repo))
+        view.refresh()
+        row = next(r for r in range(view.table.rowCount())
+                   if view._card_id_at(r) == owned["card_id"])
+        self.assertTrue(view.table.item(row, 0).text().endswith("★"))
+        self.assertIn("Wunschliste", view.table.item(row, 0).toolTip())
+        # Suche: Filter 'auf der Wunschliste', ☆/★ im Detail zieht die Zeile nach.
+        sv = self.track(SearchView(self.repo))
+        sv.owned_cb.setCurrentIndex(sv.owned_cb.findData("wish"))
+        sv.search()
+        self.assertEqual(sv.result_ids(), [owned["card_id"]])
+        self.assertTrue(sv.results.item(0).text().endswith(WISH_MARK))
+        sv.select_card(owned["card_id"])
+        sv.detail.wish_btn.click()                       # entfernt
+        self.assertFalse(sv.results.item(0).text().endswith("★"))
+        sv.detail.wish_btn.click()                       # wieder drauf
+        self.assertTrue(sv.results.item(0).text().endswith(WISH_MARK))
+        sv.reset_filters()
+        self.assertIsNone(sv.owned_cb.currentData())
 
     def test_detail_panel_wish_toggle_and_set_missing(self):
         from yugioh_gui.carddetail import DetailPanel

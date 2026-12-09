@@ -69,6 +69,7 @@ class ZonePanel(QGroupBox):
         self.zone = zone
         self.owner = owner
         self._shortages: dict[int, int] = {}
+        self._wishes: dict[int, int] = {}
 
         v = QVBoxLayout(self)
         self.list = EmptyHintList(_ZONE_HINTS[zone])
@@ -107,7 +108,8 @@ class ZonePanel(QGroupBox):
         if card_id is not None:
             self.owner.open_card_detail(card_id)
 
-    def populate(self, rows, shortages: dict[int, int] | None = None) -> int:
+    def populate(self, rows, shortages: dict[int, int] | None = None,
+                 wishes: dict[int, int] | None = None) -> int:
         # Auswahl ueber den Neuaufbau retten -- sonst muss man die Karte nach
         # jedem +1/-1 neu anklicken.
         keep = self.selected_card_id()
@@ -115,6 +117,7 @@ class ZonePanel(QGroupBox):
         self.list.blockSignals(True)
         self.list.clear()
         self._shortages = shortages or {}
+        self._wishes = wishes or {}
         total = sum(r["quantity"] for r in rows)
         # Nur das Main-Deck nach Monster/Zauber/Falle gruppieren; Extra ist
         # ohnehin reines Extra-Monster, Side bleibt eine einfache Liste.
@@ -144,6 +147,8 @@ class ZonePanel(QGroupBox):
 
     def _add_card_item(self, r) -> None:
         text = f"{r['quantity']}x  {r['name']}"
+        if self._wishes.get(r["card_id"]):
+            text += "  ★"
         # Fehlbestand gilt je Karte ueber alle Zonen dieses Decks zusammen.
         missing = self._shortages.get(r["card_id"], 0)
         if missing:
@@ -207,7 +212,11 @@ class DeckView(QWidget):
              "Aktuelles Deck mit einer Korpus-/Meta-Liste vergleichen "
              "(was fehlt dir, was hast du extra)"),
             ("Einkaufsliste…", self._open_shopping_list,
-             "Fehlende Karten über alle eigenen Decks zusammen (mit Export)"),
+             "Fehlende Karten über alle eigenen Decks zusammen (mit Export, "
+             "gekaufte Karten in die Sammlung buchen)"),
+            ("Fehlende Karten auf die Wunschliste", self._wish_shortages,
+             "Karten, die der Bestand für dieses Deck nicht deckt, auf die "
+             "Wunschliste setzen (★)"),
         ))
         top.addWidget(QLabel("Deck:"))
         top.addWidget(self.deck_cb, stretch=1)
@@ -522,6 +531,24 @@ class DeckView(QWidget):
         dlg = ShoppingListDialog(self.repo, self)
         dlg.exec()
         dlg.deleteLater()
+        if dlg.bought:
+            self.refresh()               # Bestand geaendert -> ⚠ fehlt n neu
+
+    def _wish_shortages(self) -> None:
+        """Fehlende Karten dieses Decks auf die Wunschliste (Ziel = Bestand
+        + Fehlmenge; bestehende Wuensche werden nur angehoben)."""
+        if not self.repo.exists() or self.deck_id is None:
+            return
+        changed = ydb.wish_deck_shortages(self.repo.db_path, self.deck_id)
+        if changed:
+            navigation.show_status(
+                f"{len(changed)} Karte(n) auf die Wunschliste gesetzt "
+                f"({sum(c['quantity'] for c in changed)} Kopien Ziel-Bestand).")
+            self.refresh()
+        else:
+            navigation.show_status(
+                "Nichts zu tun — der Bestand deckt dieses Deck, oder die "
+                "Karten stehen schon auf der Wunschliste.")
 
     def _open_corpus_diff(self) -> None:
         """Aktuelles Deck mit einem anderen eigenen Deck oder einer
@@ -668,9 +695,10 @@ class DeckView(QWidget):
         shortages = {
             a["card_id"]: a["missing"] for a in availability if a["missing"]
         }
+        wishes = ydb.wishlist_card_ids(self.repo.db_path)
         for zone, panel in self.panels.items():
             rows = ydb.deck_cards(self.repo.db_path, self.deck_id, zone)
-            total = panel.populate(rows, shortages)
+            total = panel.populate(rows, shortages, wishes)
             panel.setTitle(f"{ZONE_LABELS[zone]}  ({total})")
             if zone == "side":
                 self._fit_side_zone(total)

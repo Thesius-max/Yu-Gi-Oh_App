@@ -16,6 +16,7 @@ import datetime
 from typing import Optional
 
 from .collection import list_collection_cards, prints_summary
+from .decks import deck_availability
 from .schema import _conn, name_sort_key
 
 
@@ -97,6 +98,31 @@ def list_wishlist(db_path: str) -> list[dict]:
         "missing": max(0, r["quantity"] - r["owned"]),
         "notes": r["notes"], "added": r["added"],
     } for r in rows]
+
+
+def wishlist_card_ids(db_path: str) -> dict[int, int]:
+    """{card_id: Ziel-Menge} aller Wunschkarten -- fuer Markierungen (★)
+    in Listen, ein Abruf je Neuaufbau."""
+    with _conn(db_path) as conn:
+        return {r["card_id"]: r["quantity"]
+                for r in conn.execute("SELECT card_id, quantity FROM wishlist")}
+
+
+def wish_deck_shortages(db_path: str, deck_id: int) -> list[dict]:
+    """Fehlende Karten eines Decks auf die Wunschliste setzen. Ziel-Menge =
+    Bestand + Fehlmenge (Kopien in anderen eigenen Decks binden Bestand,
+    wie deck_availability); bestehende Wuensche werden nur angehoben.
+    Rueckgabe: je geaenderter Karte {'card_id', 'name', 'quantity'}."""
+    changed = []
+    for a in deck_availability(db_path, deck_id):
+        if not a["missing"]:
+            continue
+        target = a["owned"] + a["missing"]
+        before = wishlist_quantity(db_path, a["card_id"])
+        if add_to_wishlist(db_path, a["card_id"], target) != before:
+            changed.append({"card_id": a["card_id"], "name": a["name"],
+                            "quantity": target})
+    return changed
 
 
 def remove_fulfilled_wishes(db_path: str) -> int:

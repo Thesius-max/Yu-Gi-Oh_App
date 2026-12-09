@@ -512,6 +512,7 @@ class _CardHelpMixin:
 
 class DetailPanel(_CardHelpMixin, CardImageView, QWidget):
     rulings_changed = Signal()
+    wish_changed = Signal(int, int)     # card_id, Wunsch-Menge (0 = entfernt)
 
     def __init__(self, repo: CardRepository):
         super().__init__()
@@ -633,6 +634,8 @@ class DetailPanel(_CardHelpMixin, CardImageView, QWidget):
         else:
             ydb.add_to_wishlist(self.repo.db_path, self.current_id, 1)
         self._update_owned(self.current_id)
+        self.wish_changed.emit(
+            self.current_id, ydb.wishlist_quantity(self.repo.db_path, self.current_id))
 
     def _add_to_collection(self) -> None:
         if self.current_id is None:

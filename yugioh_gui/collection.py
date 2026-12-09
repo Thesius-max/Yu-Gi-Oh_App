@@ -898,6 +898,7 @@ class CollectionView(QWidget):
     def __init__(self, repo: CardRepository):
         super().__init__()
         self.repo = repo
+        self._wishes: dict[int, int] = {}     # card_id -> Wunsch (★-Markierung)
 
         layout = QVBoxLayout(self)
 
@@ -1137,6 +1138,7 @@ class CollectionView(QWidget):
         buckets: dict[str, list] = {c: [] for c in COLLECTION_CLASS_ORDER}
         for card in cards:
             buckets[card["cls"]].append(card)
+        self._wishes = ydb.wishlist_card_ids(self.repo.db_path)
         self.table.setUpdatesEnabled(False)
         # Befuellen ohne itemChanged-Signale -- sonst feuert jede Mengen-Zelle
         # beim Aufbau und schriebe in die DB zurueck.
@@ -1234,7 +1236,9 @@ class CollectionView(QWidget):
     def _add_data_row(self, card: dict) -> None:
         r = self.table.rowCount()
         self.table.insertRow(r)
-        name_item = QTableWidgetItem(card["name_de"] or card["name"])
+        wish = self._wishes.get(card["card_id"], 0)
+        name_item = QTableWidgetItem((card["name_de"] or card["name"])
+                                     + ("  ★" if wish else ""))
         # card_id an der Namenszelle -- identifiziert die Zeile (eine Karte =
         # eine Zeile) und speist die Hover-Bildvorschau.
         name_item.setData(Qt.ItemDataRole.UserRole, card["card_id"])
@@ -1249,6 +1253,10 @@ class CollectionView(QWidget):
                 "englische Name als Fallback. Übersetzung über den "
                 "DE-Button im Detailbereich des Suche-Tabs ergänzbar."
             )
+        if wish:
+            tip = name_item.toolTip()
+            name_item.setToolTip((tip + "\n\n" if tip else "")
+                                 + f"★ Auf der Wunschliste (Ziel: {wish} Kopien)")
         self.table.setItem(r, 0, name_item)
 
         # Gesamtmenge; bei genau einem Druck direkt editierbar (Spinbox-
@@ -1362,6 +1370,7 @@ class CollectionView(QWidget):
         dlg = WishlistDialog(self.repo, self)
         dlg.exec()
         dlg.deleteLater()
+        self._apply_filters()            # ★-Markierungen nachziehen
 
     def open_surplus(self) -> None:
         if not self.repo.exists():

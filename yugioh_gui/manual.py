@@ -107,7 +107,10 @@ ausgeblendeten Filter nicht — zurück bei *Monster* sind sie wieder da.
   Lock. Grundlage ist dieselbe Heuristik wie bei **Wortlaut ?** (englischer
   Kartentext); beim ersten Mal rechnet die App die Merkmale einmalig vor
   (etwa eine Sekunde), nach einem Kartendaten-Update erneut.
-- **„Nur meine Sammlung“:** nur Karten, die du besitzt.
+- **Besitz:** *in meiner Sammlung*, *nicht in meiner Sammlung*, *frei
+  verfügbar* (du hast mehr Kopien, als deine eigenen Decks binden) oder
+  *auf der Wunschliste*. Karten auf der Wunschliste tragen in der
+  Trefferliste ein **★**.
 - **Filter zurücksetzen** stellt alles auf „egal“ (der Suchtext bleibt).
 
 Jede Änderung sucht sofort neu.
@@ -141,7 +144,8 @@ Aufruf einmal lokal zwischengespeichert.
   Übersetzungen überleben Kartendaten-Updates.
 - **☆ / ★** — setzt die Karte auf die **Wunschliste** (★ = steht drauf,
   nochmal klicken entfernt sie). Der Bestand im Sammlungsfeld zeigt dann
-  auch „Wunsch: n“.
+  auch „Wunsch: n“. Das ★ erscheint auch hinter dem Namen in der
+  Trefferliste, in der Sammlung und in den Deck-Zonen.
 - **Sammlung → Hinzufügen** — legt die Karte in deinen Bestand (gleiche Drucke
   werden zusammengeführt, nicht dupliziert). Davor wählst du optional das
   **Set** (alle bekannten Drucke der Karte) und die **Sprache** (DE ist
@@ -239,6 +243,7 @@ im Suche-Tab folgen bei einer Texteingabe der Relevanz.
   sucht eine Karte, **Erfüllte entfernen** räumt Wünsche ab, die du
   inzwischen besitzt, **Exportieren…** schreibt `.txt`, `.pdf` oder `.csv`.
   Offene Wünsche erscheinen auch in der **Einkaufsliste** des Deck-Tabs.
+  In der Sammlungstabelle steht hinter Wunschkarten ein **★**.
 - **Listen ▾ → Überschuss / Tausch…** — Karten, von denen du **mehr** hast,
   als gebraucht wird: gebraucht sind die Kopien in allen eigenen Decks
   zusammen (Referenz-Decks zählen nicht), mindestens die Wunsch-Menge und
@@ -272,8 +277,12 @@ drei Zonen **Main / Extra / Side** mit **einer** Knopfleiste, rechts die
   **Umbenennen…**, **Kopieren…** (eine Kopie mit allen Karten, Notizen und
   Side-Plänen — gut, um eine Variante auszuprobieren), **Importieren…**,
   **Exportieren…** und **Deck löschen…**; das Menü
-  **Werkzeuge ▾** enthält **Korpus…**, **Vergleich…** und
-  **Einkaufsliste…** (siehe unten).
+  **Werkzeuge ▾** enthält **Korpus…**, **Vergleich…**,
+  **Einkaufsliste…** (siehe unten) und **Fehlende Karten auf die
+  Wunschliste**: Karten, die dein Bestand für dieses Deck nicht deckt
+  („⚠ fehlt n“), kommen mit der Menge Bestand + Fehlmenge auf die
+  Wunschliste (bestehende Wünsche werden nur erhöht). Wunschkarten tragen
+  in den Zonen ein **★**.
 - **+ Karte hinzufügen** sucht eine Karte (Name oder Text) und legt sie ins
   Deck — Main oder Extra ergibt sich aus der Kartenart. **+ Side…** legt die
   gesuchte Karte ins Side Deck.
@@ -342,7 +351,11 @@ Decks; Referenz-Decks zählen nicht) und deine **Wunschliste** zu erfüllen
 (Bedarf mindestens die Wunsch-Menge) — je Karte Fehlmenge, Bedarf, Bestand
 und wofür sie gebraucht wird. Doppelklick öffnet die Kartendetails,
 **Exportieren…** speichert die Liste als `.txt`, `.pdf`, `.md` oder
-**CSV für Excel**.
+**CSV für Excel**. **Gekauft** bucht die markierten Karten (Mehrfachauswahl
+mit Strg/Umschalt) nach einer Rückfrage mit ihrer Fehlmenge in die
+Sammlung — als Druck ohne Set; Set, Sprache und Seltenheit trägst du im
+Sammlung-Tab über **Drucke** nach. Erfüllte Wünsche verschwinden dabei
+automatisch aus der Liste.
 
 ## Kombo-Hilfe (rechte Box)
 

@@ -201,8 +201,8 @@ class SearchCollectionFlowTests(E2ETestCase):
         self.assertEqual(w.detail.coll_box.title(), "Sammlung — im Bestand: 4")
         self.assertEqual(self.scalar("SELECT COUNT(*) FROM collection WHERE card_id = ?", (cid,)), 1)
 
-        # 'Nur meine Sammlung' findet die Karte jetzt.
-        w.search_view.only_coll.setChecked(True)
+        # Besitz 'in meiner Sammlung' findet die Karte jetzt.
+        w.search_view.owned_cb.setCurrentIndex(w.search_view.owned_cb.findData("owned"))
         w.search_view.search()
         self.assertIn(cid, w.search_view.result_ids())
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QCompleter, QFormLayout,
+    QApplication, QButtonGroup, QComboBox, QCompleter, QFormLayout,
     QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
     QSplitter, QVBoxLayout, QWidget
@@ -43,10 +43,32 @@ def result_text(card) -> str:
     ohne DEF (die ist NULL; nie "None" anzeigen)."""
     name = card["name_de"] or card["name"]
     if card["atk"] is None:
-        return name
-    if card["def"] is None:
-        return f"{name}  [ATK {card['atk']}]"
-    return f"{name}  [ATK {card['atk']} / DEF {card['def']}]"
+        text = name
+    elif card["def"] is None:
+        text = f"{name}  [ATK {card['atk']}]"
+    else:
+        text = f"{name}  [ATK {card['atk']} / DEF {card['def']}]"
+    return text + WISH_MARK if _wish_of(card) else text
+
+
+WISH_MARK = "  ★"
+
+# Besitz-Auswahl im Suche-Tab: (Beschriftung, Schluessel fuer query()).
+OWNERSHIP_CHOICES = (
+    ("egal", None),
+    ("in meiner Sammlung", "owned"),
+    ("nicht in meiner Sammlung", "not_owned"),
+    ("frei verfügbar (nicht in Decks)", "free"),
+    ("auf der Wunschliste", "wish"),
+)
+
+
+def _wish_of(card) -> int:
+    """Wunsch-Menge einer Trefferzeile (0, wenn die Zeile keine traegt)."""
+    try:
+        return card["wish"] or 0
+    except (KeyError, IndexError):
+        return 0
 
 
 def _range_spin(maximum: int, step: int = 1, egal: int = -1) -> QSpinBox:
@@ -82,6 +104,7 @@ class SearchView(QSplitter):
         self.addWidget(self._build_filter_panel())
         self.addWidget(self._build_results())
         self.detail = DetailPanel(repo)
+        self.detail.wish_changed.connect(self._on_wish_changed)
         self.addWidget(self.detail)
         self.setSizes([290, 380, 440])
         self.setStretchFactor(1, 1)
@@ -227,9 +250,14 @@ class SearchView(QSplitter):
             "— z. B. Handtraps, Schnelleffekte, hartes OPT")
         self.wording_cb.currentIndexChanged.connect(self._changed)
         gf.addRow("Wortlaut", self.wording_cb)
-        self.only_coll = QCheckBox("Nur meine Sammlung")
-        self.only_coll.toggled.connect(self._changed)
-        gf.addRow(self.only_coll)
+        self.owned_cb = QComboBox()
+        for label, key in OWNERSHIP_CHOICES:
+            self.owned_cb.addItem(label, key)
+        self.owned_cb.setToolTip(
+            "Nach Besitz filtern — „frei verfügbar“: mehr Kopien im Bestand, "
+            "als deine eigenen Decks binden; ★ in der Trefferliste = Wunschliste")
+        self.owned_cb.currentIndexChanged.connect(self._changed)
+        gf.addRow("Besitz", self.owned_cb)
         v.addWidget(general)
 
         reset = QPushButton("Filter zurücksetzen")
@@ -309,7 +337,7 @@ class SearchView(QSplitter):
             "kind": None if kind == "all" else kind,
             "archetype": self.archetype(),
             "wording": self.wording_cb.currentData(),
-            "only_collection": self.only_coll.isChecked(),
+            "ownership": self.owned_cb.currentData(),
         }
         if kind == "monster":
             f.update(
@@ -346,9 +374,8 @@ class SearchView(QSplitter):
                        self.link_max, self.scale_min, self.scale_max,
                        self.atk_min, self.atk_max, self.def_min, self.def_max):
                 sp.setValue(sp.minimum())
-            for cb in (self.race_cb, self.arch_cb, self.wording_cb):
+            for cb in (self.race_cb, self.arch_cb, self.wording_cb, self.owned_cb):
                 cb.setCurrentIndex(0)
-            self.only_coll.setChecked(False)
         finally:
             self._loading = False
         self.search()
@@ -415,6 +442,17 @@ class SearchView(QSplitter):
         """card_ids der Treffer in Anzeigereihenfolge."""
         return [self.results.item(i).data(Qt.ItemDataRole.UserRole)
                 for i in range(self.results.count())]
+
+    def _on_wish_changed(self, card_id: int, wish: int) -> None:
+        """☆/★ im Detailbereich: Markierung der Trefferzeile nachziehen (ohne
+        neue Suche -- sonst verschwaende die Karte beim Filter „Wunschliste“
+        sofort aus der Liste)."""
+        for i in range(self.results.count()):
+            item = self.results.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) == card_id:
+                text = item.text().removesuffix(WISH_MARK)
+                item.setText(text + WISH_MARK if wish else text)
+                break
 
     def current_card_id(self) -> int | None:
         item = self.results.currentItem()

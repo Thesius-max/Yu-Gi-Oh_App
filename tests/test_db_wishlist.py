@@ -82,6 +82,29 @@ class WishlistTests(CardIdsTestCase):
         self.assertEqual(ydb.inspect_backup(self.db)["wishlist"], 1)
 
 
+class DeckShortageWishTests(CardIdsTestCase):
+    def test_shortages_become_wishes(self):
+        a, b, c = self.unowned_ids(3)
+        deck = ydb.create_deck(self.db, "Probe")
+        other = ydb.create_deck(self.db, "Anderes")
+        ydb.add_card_to_deck(self.db, deck, a, count=3)
+        ydb.add_card_to_deck(self.db, deck, b, count=2)
+        ydb.add_card_to_deck(self.db, deck, c, count=1)
+        ydb.add_card_to_deck(self.db, other, b, count=1)   # bindet 1 Kopie von b
+        ydb.add_to_collection(self.db, a, 1)
+        ydb.add_to_collection(self.db, b, 2)
+        ydb.add_to_collection(self.db, c, 1)                # c gedeckt
+        ydb.add_to_wishlist(self.db, a, 3, notes="schon da")
+        changed = ydb.wish_deck_shortages(self.db, deck)
+        # a: Ziel 3 stand schon -> unveraendert; b: Bestand 2 + fehlt 1 = 3.
+        self.assertEqual([(x["card_id"], x["quantity"]) for x in changed], [(b, 3)])
+        self.assertEqual(ydb.wishlist_card_ids(self.db), {a: 3, b: 3})
+        self.assertEqual(ydb.wish_deck_shortages(self.db, deck), [])
+        # Einkaufsliste: Bedarf b = max(Decks 3, Wunsch 3) -> fehlt 1.
+        item = {i["card_id"]: i for i in ydb.shopping_list(self.db)}[b]
+        self.assertEqual(item["missing"], 1)
+
+
 class SurplusTests(CardIdsTestCase):
     def test_surplus_is_owned_minus_needed(self):
         items = {i["card_id"]: i for i in ydb.collection_surplus(self.db)}

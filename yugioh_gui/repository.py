@@ -45,7 +45,22 @@ TRAIT_SQL = {
     "toon": "c.type LIKE '%Toon%'",
 }
 _OWNED_SQL = ("(SELECT COALESCE(SUM(col.quantity), 0) FROM collection col "
-              "WHERE col.card_id = c.id) AS owned")
+              "WHERE col.card_id = c.id) AS owned, "
+              "(SELECT w.quantity FROM wishlist w WHERE w.card_id = c.id) AS wish")
+
+# Besitz-Filter der Suche (ownership): Schluessel -> SQL-Bedingung.
+# 'free' = mehr Kopien im Bestand, als eigene Decks binden (Referenz-Decks
+# binden nichts, wie card_bound_in_decks).
+OWNERSHIP_SQL = {
+    "owned": "EXISTS (SELECT 1 FROM collection col WHERE col.card_id = c.id)",
+    "not_owned": "NOT EXISTS (SELECT 1 FROM collection col WHERE col.card_id = c.id)",
+    "free": ("(SELECT COALESCE(SUM(col.quantity), 0) FROM collection col "
+             "WHERE col.card_id = c.id) > "
+             "(SELECT COALESCE(SUM(dc.quantity), 0) FROM deck_cards dc "
+             "JOIN decks d ON d.deck_id = dc.deck_id "
+             "WHERE dc.card_id = c.id AND d.kind IS NULL)"),
+    "wish": "EXISTS (SELECT 1 FROM wishlist w WHERE w.card_id = c.id)",
+}
 
 
 def _in_group(sql_map: dict[str, str], keys) -> str | None:
@@ -129,6 +144,7 @@ class CardRepository:
         archetype: str | None = None,
         wording: str | None = None,
         only_collection: bool = False,
+        ownership: str | None = None,
         limit: int = 300,
     ) -> list:
         """Kartensuche nach dem Aufbau der Karte. Text: Name/Kartentext
@@ -137,7 +153,10 @@ class CardRepository:
         englischen der Kartendaten abgebildet, eigene Drucke zaehlen mit).
         Gruppen (frames, attributes, traits, st_kinds) verknuepfen ODER,
         alle Filter untereinander UND; None/leer = egal. 'wording' setzt
-        ensure_wording_flags voraus. Jede Zeile traegt 'owned' (Bestand)."""
+        ensure_wording_flags voraus. 'ownership' (OWNERSHIP_SQL: owned,
+        not_owned, free, wish) filtert nach Besitz; only_collection ist der
+        alte Kurzweg fuer 'owned'. Jede Zeile traegt 'owned' (Bestand) und
+        'wish' (Ziel-Menge auf der Wunschliste oder None)."""
         clauses: list[str] = []
         params: list = []
         order_params: list = []       # Parameter im ORDER BY (nach den Filtern)
@@ -199,10 +218,10 @@ class CardRepository:
             clauses.append("c.frame_type != 'link'")      # Link hat keine Stufe
         if wording:
             clauses.append("c.wording_flags LIKE ?"); params.append(f"%,{wording},%")
-        if only_collection:
-            clauses.append(
-                "EXISTS (SELECT 1 FROM collection col WHERE col.card_id = c.id)"
-            )
+        if only_collection and not ownership:
+            ownership = "owned"
+        if ownership in OWNERSHIP_SQL:
+            clauses.append(OWNERSHIP_SQL[ownership])
 
         params += order_params
         sql = base + "".join(" AND " + c for c in clauses) + order
