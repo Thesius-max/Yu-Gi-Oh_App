@@ -17,7 +17,8 @@ import os
 from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton,
     QRadioButton, QSpinBox,
     QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout,
@@ -278,8 +279,7 @@ class CollectionPrintsDialog(QDialog):
         return item.data(Qt.ItemDataRole.UserRole) if item else None
 
     def reload(self, select: int | None = None) -> None:
-        prints = [r for r in ydb.list_collection(self.repo.db_path)
-                  if r["card_id"] == self.card_id]
+        prints = ydb.list_collection(self.repo.db_path, card_id=self.card_id)
         self.table.blockSignals(True)
         self.table.setRowCount(0)
         try:
@@ -549,8 +549,7 @@ class SetMissingDialog(QDialog):
         rows = sorted({i.row() for i in self.table.selectedItems()}) or range(
             self.table.rowCount())
         ids = [self.table.item(r, 1).data(Qt.ItemDataRole.UserRole) for r in rows]
-        for cid in ids:
-            ydb.add_to_wishlist(self.repo.db_path, cid, 1)
+        ydb.add_many_to_wishlist(self.repo.db_path, [(cid, 1) for cid in ids])
         msg = f"{len(ids)} Karte(n) aus {self.prefix} auf der Wunschliste"
         self.info.setText(msg)
         navigation.show_status(msg)
@@ -783,15 +782,73 @@ class WishlistDialog(QDialog):
         navigation.show_status(f"{n} erfüllte Wünsche entfernt")
 
 
+class GiveAwayDialog(QDialog):
+    """Kopien einer Karte abgeben (Tausch/Verkauf): je Druck eine Anzahl.
+    Bei genau einem Druck ist der Ueberschuss vorbelegt. Mehr als den
+    Ueberschuss abzugeben ist erlaubt (Hinweis, keine Sperre). 'amounts'
+    = {entry_id: Anzahl} nach 'Abgeben'."""
+
+    def __init__(self, item: dict, parent=None):
+        super().__init__(parent)
+        self.item = item
+        self.amounts: dict[int, int] = {}
+        self.setWindowTitle(f"Abgeben — {item['name']}")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(
+            f"Im Bestand {item['owned']}, übrig {item['surplus']}. "
+            "Wie viele Kopien gibst du ab (je Druck)?"))
+        form = QFormLayout()
+        self.spins: list[tuple[int, QSpinBox]] = []
+        entries = item["entries"]
+        for e in entries:
+            sp = QSpinBox()
+            sp.setRange(0, int(e["quantity"]))
+            if len(entries) == 1:
+                sp.setValue(min(item["surplus"], int(e["quantity"])))
+            sp.valueChanged.connect(self._update)
+            form.addRow(f"{ydb.print_label(e)} ({e['quantity']}×)", sp)
+            self.spins.append((e["entry_id"], sp))
+        lay.addLayout(form)
+        self.note = QLabel()
+        self.note.setObjectName("HintLabel")
+        self.note.setWordWrap(True)
+        lay.addWidget(self.note)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.ok_btn = buttons.addButton("Abgeben", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        self._update()
+
+    def total(self) -> int:
+        return sum(sp.value() for _e, sp in self.spins)
+
+    def _update(self) -> None:
+        n = self.total()
+        self.ok_btn.setEnabled(n > 0)
+        over = n - self.item["surplus"]
+        self.note.setText(
+            f"Abgeben: {n} Kopie(n)."
+            + (f" Das sind {over} mehr als übrig — danach fehlen sie in "
+               "Decks bzw. auf der Wunschliste." if over > 0 else ""))
+
+    def _accept(self) -> None:
+        self.amounts = {e: sp.value() for e, sp in self.spins if sp.value()}
+        self.accept()
+
+
 class SurplusDialog(QDialog):
     """Ueberschuss-/Tauschliste: Karten, von denen du mehr besitzt, als alle
-    eigenen Decks zusammen, die Wunschliste und 'Immer behalten' verlangen."""
+    eigenen Decks zusammen, die Wunschliste und 'Immer behalten' verlangen.
+    'Abgeben…' nimmt Kopien nach einem Tausch/Verkauf aus der Sammlung
+    ('given' zaehlt die abgegebenen Kopien)."""
 
     COLUMNS = ["Karte", "Übrig", "Im Bestand", "Gebraucht für", "Drucke"]
 
     def __init__(self, repo: CardRepository, parent=None):
         super().__init__(parent)
         self.repo = repo
+        self.given = 0
         self.setWindowTitle("Überschuss / Tauschliste")
         self.resize(820, 540)
         lay = QVBoxLayout(self)
@@ -823,6 +880,7 @@ class SurplusDialog(QDialog):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
             self.table.setColumnWidth(col, 180)
         self.table.cellDoubleClicked.connect(self._open_card)
+        self.table.itemSelectionChanged.connect(self._update_buttons)
         lay.addWidget(self.table, stretch=1)
         hint = QLabel("Gebraucht = alle eigenen Decks gleichzeitig (Referenz-Decks "
                       "zählen nicht), mindestens die Wunsch-Menge.")
@@ -830,6 +888,11 @@ class SurplusDialog(QDialog):
         hint.setWordWrap(True)
         lay.addWidget(hint)
         row = QHBoxLayout()
+        self.give_btn = QPushButton("Abgeben…")
+        self.give_btn.setToolTip("Getauschte oder verkaufte Kopien der markierten "
+                                 "Karte aus der Sammlung nehmen")
+        self.give_btn.clicked.connect(self.give_away)
+        row.addWidget(self.give_btn)
         row.addStretch()
         self.export_btn = QPushButton("Exportieren…")
         self.export_btn.clicked.connect(lambda: _export_list(
@@ -867,6 +930,37 @@ class SurplusDialog(QDialog):
             f"{len(items)} Karte(n) mit Überschuss · {copies} übrige Kopie(n)"
             if items else "Kein Überschuss — alles wird gebraucht.")
         self.export_btn.setEnabled(bool(items))
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        self.give_btn.setEnabled(self._current() is not None)
+
+    def _current(self) -> dict | None:
+        row = self.table.currentRow()
+        if row < 0 or not self.table.selectedIndexes():
+            return None
+        item = self.table.item(row, 0)
+        if item is None:
+            return None
+        cid = item.data(Qt.ItemDataRole.UserRole)
+        return next((s for s in self.items if s["card_id"] == cid), None)
+
+    def give_away(self) -> int:
+        """Markierte Karte: Kopien je Druck abgeben. Rueckgabe: Anzahl."""
+        item = self._current()
+        if item is None:
+            return 0
+        dlg = GiveAwayDialog(item, self)
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        amounts = dlg.amounts if accepted else {}
+        dlg.deleteLater()
+        if not amounts:
+            return 0
+        n = ydb.remove_collection_copies(self.repo.db_path, amounts)
+        self.given += n
+        self.reload()
+        navigation.show_status(f"{n}× {item['name']} aus der Sammlung genommen")
+        return n
 
     def _open_card(self, row: int, _col: int) -> None:
         item = self.table.item(row, 0)
@@ -1037,7 +1131,8 @@ class CollectionView(QWidget):
         for key, label in ydb.COLLECTION_USAGE:
             self.filter_use.addItem(label, key)
         self.filter_use.setToolTip(
-            "„frei verfügbar“: mehr Kopien, als deine eigenen Decks binden · "
+            "„frei verfügbar“: mehr Kopien, als deine eigenen Decks und die "
+            "Wunschliste brauchen (wie „Überschuss / Tausch“) · "
             "„in eigenen Decks“: steckt in mindestens einem eigenen Deck · "
             "„auf der Wunschliste“: mit ★ markiert")
         self.filter_use.setSizeAdjustPolicy(
@@ -1358,8 +1453,7 @@ class CollectionView(QWidget):
             return
         ydb.set_collection_quantity(self.repo.db_path, entry_id, value)
         # Aufschluesselung ('2× RA01-DE008') nennt die Menge mit.
-        entry = [r for r in ydb.list_collection(self.repo.db_path)
-                 if r["entry_id"] == entry_id]
+        entry = ydb.list_collection(self.repo.db_path, card_id=card_id)
         self.table.blockSignals(True)
         self.table.item(item.row(), self.COL_PRINTS).setText(
             ydb.prints_summary(entry))
@@ -1444,7 +1538,10 @@ class CollectionView(QWidget):
             return
         dlg = SurplusDialog(self.repo, self)
         dlg.exec()
+        given = dlg.given
         dlg.deleteLater()
+        if given:
+            self.refresh()               # Bestand geaendert
 
     def _export(self) -> None:
         """Sammlung exportieren -- als .txt/.pdf, Markdown (.md) oder CSV fuer

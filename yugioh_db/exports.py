@@ -30,7 +30,8 @@ from .combos import (
     combo_variants, combos_for_deck, deck_role_summary, get_combo,
 )
 from .decks import (
-    deck_cards, deck_notes, list_side_plans, shopping_list, side_plan_cards,
+    deck_cards, deck_notes, deck_shopping_list, list_side_plans, shopping_list,
+    side_plan_cards,
     side_plan_check,
 )
 from .rulings import list_card_rulings
@@ -641,6 +642,25 @@ def _shopping_summary(items: list[dict]) -> str:
             "bzw. Wunschliste")
 
 
+def _shopping_items(db_path: str, deck_id: Optional[int]) -> list[dict]:
+    return (shopping_list(db_path) if deck_id is None
+            else deck_shopping_list(db_path, deck_id))
+
+
+def _shopping_head(items: list[dict], deck_id: Optional[int], scope: str) -> str:
+    if deck_id is None:
+        return _shopping_summary(items)
+    return (f"{len(items)} Karte(n) · {sum(i['missing'] for i in items)} "
+            "fehlende Kopie(n) · Bedarf = dieses Deck (Kopien in anderen "
+            "eigenen Decks binden Bestand)")
+
+
+def _shopping_empty(deck_id: Optional[int]) -> str:
+    return ("Es fehlt nichts — alle eigenen Decks sind aus dem Bestand baubar."
+            if deck_id is None else
+            "Es fehlt nichts — dieses Deck ist aus dem Bestand baubar.")
+
+
 def _decks_text(item: dict) -> str:
     parts = [f"{name} {n}x" for name, n in item["decks"]]
     if item.get("wish"):
@@ -648,28 +668,32 @@ def _decks_text(item: dict) -> str:
     return ", ".join(parts)
 
 
-def export_shopping_list_text(db_path: str) -> str:
+def export_shopping_list_text(db_path: str, deck_id: Optional[int] = None,
+                              scope: str = "") -> str:
     """Einkaufsliste als lesbarer Text (.txt/.pdf): je Karte die Fehlmenge,
-    Bedarf, Bestand und in welchen Decks sie steckt."""
-    items = shopping_list(db_path)
-    out = ["Einkaufsliste", f"Stand: {datetime.date.today().strftime('%d.%m.%Y')}",
-           _shopping_summary(items), ""]
+    Bedarf, Bestand und in welchen Decks sie steckt. Mit deck_id nur fuer
+    dieses Deck (deck_shopping_list); 'scope' beschriftet den Titel."""
+    items = _shopping_items(db_path, deck_id)
+    out = ["Einkaufsliste" + (f" — {scope}" if scope else ""),
+           f"Stand: {datetime.date.today().strftime('%d.%m.%Y')}",
+           _shopping_head(items, deck_id, scope), ""]
     if not items:
-        out.append("Es fehlt nichts — alle eigenen Decks sind aus dem Bestand baubar.")
+        out.append(_shopping_empty(deck_id))
     for i in items:
         out.append(f"  {i['missing']}x {i['name']}   (benötigt {i['needed']}, "
                    f"im Bestand {i['owned']}; {_decks_text(i)})")
     return "\n".join(out) + "\n"
 
 
-def export_shopping_list_markdown(db_path: str) -> str:
-    """Einkaufsliste als Markdown-Tabelle (.md)."""
-    items = shopping_list(db_path)
-    lines = ["# Einkaufsliste", "",
+def export_shopping_list_markdown(db_path: str, deck_id: Optional[int] = None,
+                                  scope: str = "") -> str:
+    """Einkaufsliste als Markdown-Tabelle (.md); Filter wie der Text-Export."""
+    items = _shopping_items(db_path, deck_id)
+    lines = ["# Einkaufsliste" + (f" — {scope}" if scope else ""), "",
              f"Stand: {datetime.date.today().strftime('%d.%m.%Y')} · "
-             + _shopping_summary(items), ""]
+             + _shopping_head(items, deck_id, scope), ""]
     if not items:
-        lines.append("Es fehlt nichts — alle eigenen Decks sind aus dem Bestand baubar.")
+        lines.append(_shopping_empty(deck_id))
         return "\n".join(lines) + "\n"
     lines += ["| Fehlt | Karte | Benötigt | Im Bestand | Decks |",
               "|---:|---|---:|---:|---|"]
@@ -680,10 +704,10 @@ def export_shopping_list_markdown(db_path: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def export_shopping_list_csv(db_path: str) -> str:
+def export_shopping_list_csv(db_path: str, deck_id: Optional[int] = None) -> str:
     """Einkaufsliste als CSV fuer Excel: Fehlmenge, Kartenspalten, Bedarf,
-    Bestand und Decks."""
-    items = shopping_list(db_path)
+    Bestand und Decks; mit deck_id nur fuer dieses Deck."""
+    items = _shopping_items(db_path, deck_id)
     details = _card_details(db_path, [i["card_id"] for i in items])
     header = ("Fehlt",) + _CARD_COLUMNS + ("Benötigt", "Im Bestand", "Decks")
     return _to_csv(header, [

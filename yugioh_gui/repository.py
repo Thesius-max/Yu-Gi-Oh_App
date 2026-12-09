@@ -44,21 +44,16 @@ TRAIT_SQL = {
     "union": "c.type LIKE '%Union%'",
     "toon": "c.type LIKE '%Toon%'",
 }
-_OWNED_SQL = ("(SELECT COALESCE(SUM(col.quantity), 0) FROM collection col "
-              "WHERE col.card_id = c.id) AS owned, "
+_OWNED_SQL = (f"{ydb.owned_sql('c.id')} AS owned, "
               "(SELECT w.quantity FROM wishlist w WHERE w.card_id = c.id) AS wish")
 
 # Besitz-Filter der Suche (ownership): Schluessel -> SQL-Bedingung.
-# 'free' = mehr Kopien im Bestand, als eigene Decks binden (Referenz-Decks
-# binden nichts, wie card_bound_in_decks).
+# 'free' = frei verfuegbar wie in der Sammlung und der Ueberschussliste:
+# Bestand > max(eigene Decks, Wunsch) -- Regel in der Sicht free_cards.
 OWNERSHIP_SQL = {
     "owned": "EXISTS (SELECT 1 FROM collection col WHERE col.card_id = c.id)",
     "not_owned": "NOT EXISTS (SELECT 1 FROM collection col WHERE col.card_id = c.id)",
-    "free": ("(SELECT COALESCE(SUM(col.quantity), 0) FROM collection col "
-             "WHERE col.card_id = c.id) > "
-             "(SELECT COALESCE(SUM(dc.quantity), 0) FROM deck_cards dc "
-             "JOIN decks d ON d.deck_id = dc.deck_id "
-             "WHERE dc.card_id = c.id AND d.kind IS NULL)"),
+    "free": ydb.free_sql("c.id"),
     "wish": "EXISTS (SELECT 1 FROM wishlist w WHERE w.card_id = c.id)",
 }
 

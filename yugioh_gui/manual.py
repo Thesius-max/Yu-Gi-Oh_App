@@ -108,7 +108,8 @@ ausgeblendeten Filter nicht — zurück bei *Monster* sind sie wieder da.
   Kartentext); beim ersten Mal rechnet die App die Merkmale einmalig vor
   (etwa eine Sekunde), nach einem Kartendaten-Update erneut.
 - **Besitz:** *in meiner Sammlung*, *nicht in meiner Sammlung*, *frei
-  verfügbar* (du hast mehr Kopien, als deine eigenen Decks binden) oder
+  verfügbar* (du hast mehr Kopien, als deine eigenen Decks und die
+  Wunschliste brauchen — dieselben Karten wie unter „Überschuss / Tausch“) oder
   *auf der Wunschliste*. Karten auf der Wunschliste tragen in der
   Trefferliste ein **★**.
 - **Filter zurücksetzen** stellt alles auf „egal“ (der Suchtext bleibt).
@@ -197,7 +198,8 @@ im Suche-Tab folgen bei einer Texteingabe der Relevanz.
 - **Nur unübersetzte** — zeigt nur Karten ohne deutsche Übersetzung. Solche
   Karten sind in der Tabelle **orange** markiert; die Zusammenfassung zählt sie.
 - **Verwendung** (Auswahl oben neben der Zusammenfassung): *frei verfügbar*
-  (mehr Kopien, als deine eigenen Decks binden), *in eigenen Decks* oder *auf
+  (mehr Kopien, als deine eigenen Decks und die Wunschliste brauchen — wie
+  „Überschuss / Tausch“), *in eigenen Decks* oder *auf
   der Wunschliste*. Der Export folgt auch diesem Filter.
 - **Menge** ändern: Doppelklick auf die Mengen-Zelle — direkt, solange die
   Karte nur einen Druck hat; bei mehreren Drucken öffnet sich stattdessen
@@ -256,7 +258,10 @@ im Suche-Tab folgen bei einer Texteingabe der Relevanz.
   mindestens **Immer behalten** (0–3 je Karte, z. B. 3 = ein Playset
   behalten). Je Karte steht, wofür der Rest gebraucht wird, und welche
   Drucke du hast — als Tausch- oder Verkaufsliste exportierbar
-  (`.txt`/`.pdf`/`.csv`).
+  (`.txt`/`.pdf`/`.csv`). **Abgeben…** nimmt nach einem Tausch oder Verkauf
+  Kopien der markierten Karte aus der Sammlung — du wählst die Anzahl je
+  Druck (bei nur einem Druck ist der Überschuss vorbelegt). Mehr als übrig
+  abzugeben geht, der Dialog weist dann darauf hin.
 - **Aktualisieren** — Liste neu laden.
 - **Karte entfernen** — nimmt die markierte Karte mit allen
   Drucken aus dem Bestand (einzelne Drucke entfernst du im Drucke-Dialog).
@@ -357,7 +362,10 @@ Decks; Referenz-Decks zählen nicht) und deine **Wunschliste** zu erfüllen
 (Bedarf mindestens die Wunsch-Menge) — je Karte Fehlmenge, Bedarf, Bestand
 und wofür sie gebraucht wird. Doppelklick öffnet die Kartendetails,
 **Exportieren…** speichert die Liste als `.txt`, `.pdf`, `.md` oder
-**CSV für Excel**. **Gekauft** bucht die markierten Karten (Mehrfachauswahl
+**CSV für Excel**. Die Auswahl **Deck:** zeigt nur, was **einem** Deck
+fehlt — dieselben Zahlen wie „⚠ fehlt n“ im Deck-Tab (Kopien in anderen
+eigenen Decks zählen als gebunden); Export und „Gekauft“ folgen der
+Auswahl. **Gekauft** bucht die markierten Karten (Mehrfachauswahl
 mit Strg/Umschalt) nach einer Rückfrage mit ihrer Fehlmenge in die
 Sammlung — als Druck ohne Set; Set, Sprache und Seltenheit trägst du im
 Sammlung-Tab über **Drucke** nach. Erfüllte Wünsche verschwinden dabei

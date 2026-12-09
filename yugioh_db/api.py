@@ -17,7 +17,7 @@ import urllib.request
 from pathlib import Path
 from typing import Iterable, Optional
 
-from .schema import DEFAULT_DB, IMAGE_DIR, SCHEMA, _conn, _migrate, local_db_version
+from .schema import DEFAULT_DB, IMAGE_DIR, SCHEMA, VIEWS, _conn, _migrate, local_db_version
 
 API_BASE = "https://db.ygoprodeck.com/api/v7"
 CARDINFO_URL = f"{API_BASE}/cardinfo.php"
@@ -138,6 +138,7 @@ def build_database(
     with _conn(db_path) as conn:
         conn.executescript(SCHEMA)
         _migrate(conn)
+        conn.executescript(VIEWS)      # neue DB (CLI/Seed): Sichten gleich mit
         # Karten per UPSERT aktualisieren statt zu loeschen -- sonst wuerden
         # Fremdschluessel aus collection/deck_cards beim Update brechen.
         conn.execute("DELETE FROM card_sets;")

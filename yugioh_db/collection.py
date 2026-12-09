@@ -17,7 +17,7 @@ import sqlite3
 from typing import Optional
 
 from .cards import card_class_sql, collection_class
-from .schema import _conn, _like_contains, name_sort_key
+from .schema import _conn, _like_contains, free_sql, name_sort_key
 
 
 # ---------------------------------------------------------------------------
@@ -45,6 +45,21 @@ def add_to_collection(
                               language=language, notes=notes, rarity=rarity)
         conn.commit()
         return entry_id
+
+
+def add_many_to_collection(db_path: str, items) -> int:
+    """Mehrere Karten in EINER Transaktion in den Bestand (z. B. „Gekauft“
+    aus der Einkaufsliste): items = [(card_id, Anzahl), ...], jeweils als
+    Druck ohne Set (identische Drucke werden aufgestockt). Rueckgabe:
+    Kopien gesamt."""
+    total = 0
+    with _conn(db_path) as conn:
+        for card_id, quantity in items:
+            if quantity > 0:
+                _add_print(conn, card_id, quantity)
+                total += quantity
+        conn.commit()
+    return total
 
 
 def _clean(value) -> Optional[str]:
@@ -303,14 +318,12 @@ def _collection_text_clause(text: str, in_text: bool) -> tuple[str, list]:
     return "(" + " OR ".join(parts) + ")", args
 
 
-# Verwendungs-Filter der Sammlung (je Karte; Referenz-Decks binden nichts).
-_OWN_DECK_COPIES = ("(SELECT COALESCE(SUM(dc.quantity), 0) FROM deck_cards dc "
-                    "JOIN decks d ON d.deck_id = dc.deck_id "
-                    "WHERE dc.card_id = c.id AND d.kind IS NULL)")
+# Verwendungs-Filter der Sammlung (je Karte; Regeln in den Sichten des
+# Schemas: frei = Bestand > max(eigene Decks, Wunsch), Referenz-Decks
+# binden nichts).
 _USAGE_SQL = {
-    "free": ("(SELECT SUM(x.quantity) FROM collection x WHERE x.card_id = c.id) > "
-             + _OWN_DECK_COPIES),
-    "in_decks": _OWN_DECK_COPIES + " > 0",
+    "free": free_sql("c.id"),
+    "in_decks": "c.id IN (SELECT card_id FROM bound_per_card)",
     "wish": "EXISTS (SELECT 1 FROM wishlist w WHERE w.card_id = c.id)",
 }
 COLLECTION_USAGE = (
@@ -329,6 +342,7 @@ def list_collection(
     untranslated_only: bool = False,
     in_text: bool = False,
     usage: Optional[str] = None,
+    card_id: Optional[int] = None,
 ) -> list[sqlite3.Row]:
     """Bestandseintraege mit Kartenname -- ein Eintrag (Druck) pro Zeile,
     alphabetisch (name_sort_key). Optional gefiltert: text (Name de/en,
@@ -337,7 +351,8 @@ def list_collection(
     collection_class-Wert 'main_monster'/'extra_monster'), attribute,
     archetype, untranslated_only (name_de IS NULL), usage (COLLECTION_USAGE:
     'free' = mehr Kopien als eigene Decks binden, 'in_decks' = in einem
-    eigenen Deck, 'wish' = auf der Wunschliste). Alle Filter wirken je
+    eigenen Deck, 'wish' = auf der Wunschliste), card_id (nur die Drucke
+    einer Karte -- per Index statt den ganzen Bestand). Alle Filter wirken je
     Karte -- es fallen nie einzelne Drucke einer passenden Karte weg."""
     sql = """SELECT col.entry_id, col.card_id, c.name, c.name_de, c.type,
                     c.frame_type, c.attribute, c.archetype,
@@ -367,6 +382,9 @@ def list_collection(
             args.append(category)
     if usage in _USAGE_SQL:
         where.append(_USAGE_SQL[usage])
+    if card_id is not None:
+        where.append("col.card_id = ?")
+        args.append(card_id)
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += (" ORDER BY sortkey(COALESCE(c.name_de, c.name)), "
@@ -399,6 +417,30 @@ def set_collection_quantity(db_path: str, entry_id: int, quantity: int) -> None:
                 (quantity, entry_id),
             )
         conn.commit()
+
+
+def remove_collection_copies(db_path: str, amounts: dict[int, int]) -> int:
+    """Kopien aus dem Bestand nehmen (Tausch/Verkauf): {entry_id: Anzahl}
+    in einer Transaktion; ein Druck, der auf 0 faellt, verschwindet.
+    Rueckgabe: tatsaechlich entfernte Kopien."""
+    removed = 0
+    with _conn(db_path) as conn:
+        for entry_id, n in amounts.items():
+            if n <= 0:
+                continue
+            row = conn.execute("SELECT quantity FROM collection WHERE entry_id = ?",
+                               (entry_id,)).fetchone()
+            if row is None:
+                continue
+            take = min(int(n), row["quantity"])
+            removed += take
+            if take >= row["quantity"]:
+                conn.execute("DELETE FROM collection WHERE entry_id = ?", (entry_id,))
+            else:
+                conn.execute("UPDATE collection SET quantity = quantity - ? "
+                             "WHERE entry_id = ?", (take, entry_id))
+        conn.commit()
+    return removed
 
 
 def list_collection_cards(

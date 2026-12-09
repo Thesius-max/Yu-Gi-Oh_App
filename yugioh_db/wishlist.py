@@ -17,7 +17,29 @@ from typing import Optional
 
 from .collection import list_collection_cards, prints_summary
 from .decks import deck_availability
-from .schema import _conn, name_sort_key
+from .schema import _conn, name_sort_key, owned_sql
+
+
+def _add_wish(conn, card_id: int, quantity: int, notes: Optional[str]) -> int:
+    """add_to_wishlist auf einer offenen Verbindung (ohne commit)."""
+    quantity = max(1, int(quantity))
+    notes = (notes or "").strip() or None
+    if conn.execute("SELECT 1 FROM cards WHERE id = ?", (card_id,)).fetchone() is None:
+        raise ValueError(f"Karte {card_id} nicht gefunden.")
+    row = conn.execute("SELECT quantity, notes FROM wishlist WHERE card_id = ?",
+                       (card_id,)).fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT INTO wishlist (card_id, quantity, notes, added) VALUES (?,?,?,?)",
+            (card_id, quantity, notes, datetime.date.today().isoformat()))
+        return quantity
+    merged = row["notes"]
+    if notes and notes not in (merged or ""):
+        merged = "; ".join(n for n in (merged, notes) if n)
+    quantity = max(quantity, row["quantity"])
+    conn.execute("UPDATE wishlist SET quantity = ?, notes = ? WHERE card_id = ?",
+                 (quantity, merged, card_id))
+    return quantity
 
 
 def add_to_wishlist(db_path: str, card_id: int, quantity: int = 1,
@@ -25,26 +47,26 @@ def add_to_wishlist(db_path: str, card_id: int, quantity: int = 1,
     """Karte auf die Wunschliste setzen. Steht sie schon drauf, wird die
     Ziel-Menge hoechstens erhoeht (nie gesenkt) und eine neue Notiz
     angehaengt. Rueckgabe: die gespeicherte Ziel-Menge."""
-    quantity = max(1, int(quantity))
-    notes = (notes or "").strip() or None
     with _conn(db_path) as conn:
-        if conn.execute("SELECT 1 FROM cards WHERE id = ?", (card_id,)).fetchone() is None:
-            raise ValueError(f"Karte {card_id} nicht gefunden.")
-        row = conn.execute("SELECT quantity, notes FROM wishlist WHERE card_id = ?",
-                           (card_id,)).fetchone()
-        if row is None:
-            conn.execute(
-                "INSERT INTO wishlist (card_id, quantity, notes, added) VALUES (?,?,?,?)",
-                (card_id, quantity, notes, datetime.date.today().isoformat()))
-        else:
-            merged = row["notes"]
-            if notes and notes not in (merged or ""):
-                merged = "; ".join(n for n in (merged, notes) if n)
-            quantity = max(quantity, row["quantity"])
-            conn.execute("UPDATE wishlist SET quantity = ?, notes = ? WHERE card_id = ?",
-                         (quantity, merged, card_id))
+        quantity = _add_wish(conn, card_id, quantity, notes)
         conn.commit()
     return quantity
+
+
+def add_many_to_wishlist(db_path: str, items) -> dict[int, tuple[int, int]]:
+    """Mehrere Karten in EINER Transaktion auf die Wunschliste (Regeln wie
+    add_to_wishlist): items = [(card_id, Ziel-Menge), ...]. Eine unbekannte
+    Karte bricht alles ab (ValueError, nichts gespeichert). Rueckgabe:
+    {card_id: (Ziel vorher, Ziel jetzt)} -- vorher 0 = neu."""
+    out: dict[int, tuple[int, int]] = {}
+    with _conn(db_path) as conn:
+        for card_id, quantity in items:
+            row = conn.execute("SELECT quantity FROM wishlist WHERE card_id = ?",
+                               (card_id,)).fetchone()
+            before = row["quantity"] if row else 0
+            out[card_id] = (before, _add_wish(conn, card_id, quantity, None))
+        conn.commit()
+    return out
 
 
 def set_wishlist_quantity(db_path: str, card_id: int, quantity: int) -> None:
@@ -90,19 +112,17 @@ def list_wishlist(db_path: str, deck_id: Optional[int] = None,
     with _conn(db_path) as conn:
         in_decks: dict[int, list] = {}
         for r in conn.execute(
-                """SELECT dc.card_id, d.deck_id, d.name, SUM(dc.quantity) AS n
-                   FROM deck_cards dc JOIN decks d ON d.deck_id = dc.deck_id
-                   WHERE d.kind IS NULL
-                     AND dc.card_id IN (SELECT card_id FROM wishlist)
-                   GROUP BY dc.card_id, d.deck_id
-                   ORDER BY sortkey(d.name), d.name"""):
+                """SELECT card_id, deck_id, deck_name AS name, SUM(quantity) AS n
+                   FROM own_deck_cards
+                   WHERE card_id IN (SELECT card_id FROM wishlist)
+                   GROUP BY card_id, deck_id
+                   ORDER BY sortkey(deck_name), deck_name"""):
             in_decks.setdefault(r["card_id"], []).append(
                 (r["deck_id"], r["name"], int(r["n"])))
         rows = conn.execute(
-            """SELECT w.card_id, w.quantity, w.notes, w.added,
+            f"""SELECT w.card_id, w.quantity, w.notes, w.added,
                       COALESCE(c.name_de, c.name) AS name, c.name AS name_en,
-                      COALESCE((SELECT SUM(col.quantity) FROM collection col
-                                WHERE col.card_id = w.card_id), 0) AS owned
+                      {owned_sql("w.card_id")} AS owned
                FROM wishlist w JOIN cards c ON c.id = w.card_id
                ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name)"""
         ).fetchall()
@@ -133,20 +153,17 @@ def wishlist_card_ids(db_path: str) -> dict[int, int]:
 
 
 def wish_deck_shortages(db_path: str, deck_id: int) -> list[dict]:
-    """Fehlende Karten eines Decks auf die Wunschliste setzen. Ziel-Menge =
-    Bestand + Fehlmenge (Kopien in anderen eigenen Decks binden Bestand,
-    wie deck_availability); bestehende Wuensche werden nur angehoben.
-    Rueckgabe: je geaenderter Karte {'card_id', 'name', 'quantity'}."""
-    changed = []
-    for a in deck_availability(db_path, deck_id):
-        if not a["missing"]:
-            continue
-        target = a["owned"] + a["missing"]
-        before = wishlist_quantity(db_path, a["card_id"])
-        if add_to_wishlist(db_path, a["card_id"], target) != before:
-            changed.append({"card_id": a["card_id"], "name": a["name"],
-                            "quantity": target})
-    return changed
+    """Fehlende Karten eines Decks auf die Wunschliste setzen (eine
+    Transaktion). Ziel-Menge = Bestand + Fehlmenge (Kopien in anderen
+    eigenen Decks binden Bestand, wie deck_availability); bestehende
+    Wuensche werden nur angehoben. Rueckgabe: je geaenderter Karte
+    {'card_id', 'name', 'quantity'}."""
+    short = [a for a in deck_availability(db_path, deck_id) if a["missing"]]
+    result = add_many_to_wishlist(
+        db_path, [(a["card_id"], a["owned"] + a["missing"]) for a in short])
+    return [{"card_id": a["card_id"], "name": a["name"],
+             "quantity": result[a["card_id"]][1]}
+            for a in short if result[a["card_id"]][0] != result[a["card_id"]][1]]
 
 
 def remove_fulfilled_wishes(db_path: str) -> int:
@@ -161,32 +178,34 @@ def remove_fulfilled_wishes(db_path: str) -> int:
 def collection_surplus(db_path: str, keep: int = 0) -> list[dict]:
     """Ueberschuss-/Tauschliste: Karten, von denen du mehr besitzt als
     gebraucht wird. Gebraucht = max(Kopien in allen eigenen Decks
-    zusammen, Wunsch-Menge, keep). Referenz-Decks binden nichts. Je Karte:
-    'card_id', 'name', 'owned', 'bound', 'wish', 'surplus', 'decks'
-    [(Deckname, Kopien)], 'prints' (Drucke-Aufschluesselung des Bestands).
-    Sortiert nach Ueberschuss absteigend, dann Name."""
+    zusammen, Wunsch-Menge, keep) -- dieselbe Regel wie „frei verfuegbar“
+    (Sicht free_cards; keep=0 liefert genau deren Karten). Referenz-Decks
+    binden nichts. Je Karte: 'card_id', 'name' (deutsch, sonst englisch),
+    'owned', 'bound', 'wish', 'surplus', 'decks' [(Deckname, Kopien)],
+    'prints' (Drucke-Aufschluesselung), 'entries' (Bestandseintraege, z. B.
+    zum Abgeben). Sortiert nach Ueberschuss absteigend, dann Name."""
     keep = max(0, int(keep))
-    cards = list_collection_cards(db_path)
     with _conn(db_path) as conn:
-        bound: dict[int, list] = {}
+        free = {r["card_id"]: r for r in conn.execute(
+            "SELECT card_id, owned, bound, wish FROM free_cards")}
+        decks: dict[int, list] = {}
         for r in conn.execute(
-                """SELECT dc.card_id, d.name, SUM(dc.quantity) AS n
-                   FROM deck_cards dc JOIN decks d ON d.deck_id = dc.deck_id
-                   WHERE d.kind IS NULL GROUP BY dc.card_id, dc.deck_id
-                   ORDER BY d.name"""):
-            bound.setdefault(r["card_id"], []).append((r["name"], int(r["n"])))
-        wishes = {r["card_id"]: r["quantity"]
-                  for r in conn.execute("SELECT card_id, quantity FROM wishlist")}
+                """SELECT card_id, deck_name AS name, SUM(quantity) AS n
+                   FROM own_deck_cards GROUP BY card_id, deck_id
+                   ORDER BY sortkey(deck_name), deck_name"""):
+            if r["card_id"] in free:
+                decks.setdefault(r["card_id"], []).append((r["name"], int(r["n"])))
     out = []
-    for c in cards:
-        decks = bound.get(c["card_id"], [])
-        in_decks = sum(n for _d, n in decks)
-        wish = wishes.get(c["card_id"], 0)
-        surplus = c["quantity"] - max(in_decks, wish, keep)
+    for c in list_collection_cards(db_path):
+        f = free.get(c["card_id"])
+        if f is None:
+            continue
+        surplus = f["owned"] - max(f["bound"], f["wish"], keep)
         if surplus > 0:
-            out.append({"card_id": c["card_id"], "name": c["name"],
-                        "owned": c["quantity"], "bound": in_decks, "wish": wish,
-                        "surplus": surplus, "decks": decks,
-                        "prints": prints_summary(c["prints"])})
+            out.append({"card_id": c["card_id"], "name": c["name_de"] or c["name"],
+                        "owned": f["owned"], "bound": f["bound"], "wish": f["wish"],
+                        "surplus": surplus, "decks": decks.get(c["card_id"], []),
+                        "prints": prints_summary(c["prints"]),
+                        "entries": c["prints"]})
     out.sort(key=lambda x: (-x["surplus"], name_sort_key(x["name"]), x["name"]))
     return out

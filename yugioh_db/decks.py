@@ -10,7 +10,7 @@ import sqlite3
 from typing import Optional
 
 from .cards import PLAY_INFO_COLUMNS, deck_zone_for, play_info_from_row
-from .schema import _conn, name_sort_key
+from .schema import _conn, bound_sql, name_sort_key, owned_sql
 
 
 # ---------------------------------------------------------------------------
@@ -311,15 +311,12 @@ def deck_availability(db_path: str, deck_id: int) -> list[dict]:
     Kaeufe / Proxies bleiben moeglich)."""
     with _conn(db_path) as conn:
         rows = conn.execute(
-            """SELECT dc.card_id, c.name, c.name_de,
+            f"""SELECT dc.card_id, c.name, c.name_de,
                       SUM(dc.quantity) AS in_deck,
-                      COALESCE((SELECT SUM(col.quantity) FROM collection col
-                                WHERE col.card_id = dc.card_id), 0) AS owned,
-                      COALESCE((SELECT SUM(o.quantity) FROM deck_cards o
-                                JOIN decks od ON od.deck_id = o.deck_id
+                      {owned_sql("dc.card_id")} AS owned,
+                      COALESCE((SELECT SUM(o.quantity) FROM own_deck_cards o
                                 WHERE o.card_id = dc.card_id
-                                  AND o.deck_id != dc.deck_id
-                                  AND od.kind IS NULL), 0) AS elsewhere
+                                  AND o.deck_id != dc.deck_id), 0) AS elsewhere
                FROM deck_cards dc JOIN cards c ON c.id = dc.card_id
                WHERE dc.deck_id = ?
                GROUP BY dc.card_id
@@ -353,16 +350,13 @@ def shopping_list(db_path: str, include_wishlist: bool = True) -> list[dict]:
       wish    -- Wunsch-Menge (0 = nicht auf der Wunschliste)"""
     with _conn(db_path) as conn:
         rows = conn.execute(
-            """SELECT dc.card_id, COALESCE(c.name_de, c.name) AS name,
-                      d.name AS deck, SUM(dc.quantity) AS copies,
-                      COALESCE((SELECT SUM(col.quantity) FROM collection col
-                                WHERE col.card_id = dc.card_id), 0) AS owned
-               FROM deck_cards dc
-               JOIN decks d ON d.deck_id = dc.deck_id
-               JOIN cards c ON c.id = dc.card_id
-               WHERE d.kind IS NULL
-               GROUP BY dc.card_id, dc.deck_id
-               ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name), d.name""",
+            f"""SELECT od.card_id, COALESCE(c.name_de, c.name) AS name,
+                      od.deck_name AS deck, SUM(od.quantity) AS copies,
+                      {owned_sql("od.card_id")} AS owned
+               FROM own_deck_cards od
+               JOIN cards c ON c.id = od.card_id
+               GROUP BY od.card_id, od.deck_id
+               ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name), od.deck_name""",
         ).fetchall()
     cards: dict[int, dict] = {}
     for r in rows:
@@ -377,9 +371,8 @@ def shopping_list(db_path: str, include_wishlist: bool = True) -> list[dict]:
     if include_wishlist:
         with _conn(db_path) as conn:
             wishes = conn.execute(
-                """SELECT w.card_id, w.quantity, COALESCE(c.name_de, c.name) AS name,
-                          COALESCE((SELECT SUM(col.quantity) FROM collection col
-                                    WHERE col.card_id = w.card_id), 0) AS owned
+                f"""SELECT w.card_id, w.quantity, COALESCE(c.name_de, c.name) AS name,
+                          {owned_sql("w.card_id")} AS owned
                    FROM wishlist w JOIN cards c ON c.id = w.card_id""").fetchall()
         for w in wishes:
             entry = cards.setdefault(w["card_id"], {
@@ -397,16 +390,31 @@ def shopping_list(db_path: str, include_wishlist: bool = True) -> list[dict]:
     return out
 
 
+def deck_shopping_list(db_path: str, deck_id: int) -> list[dict]:
+    """Einkaufsliste fuer EIN eigenes Deck -- dieselben Fehlmengen wie
+    „⚠ fehlt n“ im Deck-Tab (deck_availability: Kopien in anderen eigenen
+    Decks binden Bestand). Felder wie shopping_list; 'needed' = Kopien in
+    diesem Deck, 'missing' = fuer dieses Deck fehlend, 'decks'/'wish' aus
+    der Gesamtliste (wofuer die Karte sonst noch gebraucht wird)."""
+    overall = {e["card_id"]: e for e in shopping_list(db_path)}
+    out = []
+    for a in deck_availability(db_path, deck_id):
+        if not a["missing"]:
+            continue
+        other = overall.get(a["card_id"], {})
+        out.append({
+            "card_id": a["card_id"], "name": a["name"], "needed": a["in_deck"],
+            "owned": a["owned"], "missing": a["missing"],
+            "decks": other.get("decks", []), "wish": other.get("wish", 0),
+        })
+    return out
+
+
 def card_bound_in_decks(db_path: str, card_id: int) -> int:
     """Wie viele Kopien einer Karte ueber alle EIGENEN Decks zusammen
     verplant sind (Referenz-Decks binden keinen physischen Bestand)."""
     with _conn(db_path) as conn:
-        row = conn.execute(
-            "SELECT COALESCE(SUM(dc.quantity), 0) AS n FROM deck_cards dc "
-            "JOIN decks d ON d.deck_id = dc.deck_id "
-            "WHERE dc.card_id = ? AND d.kind IS NULL",
-            (card_id,),
-        ).fetchone()
+        row = conn.execute(f"SELECT {bound_sql('?')} AS n", (card_id,)).fetchone()
         return int(row["n"])
 
 

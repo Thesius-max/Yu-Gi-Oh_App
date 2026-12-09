@@ -58,7 +58,7 @@ OWNERSHIP_CHOICES = (
     ("egal", None),
     ("in meiner Sammlung", "owned"),
     ("nicht in meiner Sammlung", "not_owned"),
-    ("frei verfügbar (nicht in Decks)", "free"),
+    ("frei verfügbar (Überschuss)", "free"),
     ("auf der Wunschliste", "wish"),
 )
 
@@ -255,7 +255,8 @@ class SearchView(QSplitter):
             self.owned_cb.addItem(label, key)
         self.owned_cb.setToolTip(
             "Nach Besitz filtern — „frei verfügbar“: mehr Kopien im Bestand, "
-            "als deine eigenen Decks binden; ★ in der Trefferliste = Wunschliste")
+            "als deine eigenen Decks und die Wunschliste brauchen (wie "
+            "„Überschuss / Tausch“); ★ in der Trefferliste = Wunschliste")
         self.owned_cb.currentIndexChanged.connect(self._changed)
         gf.addRow("Besitz", self.owned_cb)
         v.addWidget(general)

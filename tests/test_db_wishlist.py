@@ -150,6 +150,120 @@ class WishlistDeckAndUsageTests(CardIdsTestCase):
                       .splitlines()[0])
 
 
+class DeckShoppingAndGiveAwayTests(CardIdsTestCase):
+    def test_deck_shopping_list_matches_availability(self):
+        a, b = self.unowned_ids(2)
+        deck = ydb.create_deck(self.db, "Probe")
+        other = ydb.create_deck(self.db, "Anderes")
+        ydb.add_card_to_deck(self.db, deck, a, count=2)
+        ydb.add_card_to_deck(self.db, deck, b, count=1)
+        ydb.add_card_to_deck(self.db, other, b, count=2)
+        ydb.add_to_collection(self.db, b, 2)               # bindet „Anderes“
+        ydb.add_to_wishlist(self.db, a, 3)
+        items = {i["card_id"]: i for i in ydb.deck_shopping_list(self.db, deck)}
+        self.assertEqual((items[a]["needed"], items[a]["missing"], items[a]["wish"]),
+                         (2, 2, 3))
+        self.assertEqual((items[b]["needed"], items[b]["missing"]), (1, 1))
+        self.assertEqual(items[b]["decks"], [("Anderes", 2), ("Probe", 1)])
+        avail = {x["card_id"]: x["missing"]
+                 for x in ydb.deck_availability(self.db, deck) if x["missing"]}
+        self.assertEqual({c: i["missing"] for c, i in items.items()}, avail)
+        text = ydb.export_shopping_list_text(self.db, deck, "für Probe")
+        self.assertTrue(text.startswith("Einkaufsliste — für Probe"))
+        self.assertIn("Bedarf = dieses Deck", text)
+        self.assertIn("# Einkaufsliste — für Probe",
+                      ydb.export_shopping_list_markdown(self.db, deck, "für Probe"))
+        csv_lines = ydb.export_shopping_list_csv(self.db, deck).strip().splitlines()
+        self.assertEqual(len(csv_lines), 1 + len(items))
+        empty = ydb.create_deck(self.db, "Leer")
+        self.assertIn("dieses Deck ist aus dem Bestand baubar",
+                      ydb.export_shopping_list_text(self.db, empty))
+
+    def test_remove_collection_copies(self):
+        card = self.unowned_id
+        ydb.add_to_collection(self.db, card, 3, set_code="LOB-EN001")
+        ydb.add_to_collection(self.db, card, 1)
+        entries = {r["set_code"]: r for r in ydb.list_collection(self.db)
+                   if r["card_id"] == card}
+        n = ydb.remove_collection_copies(self.db, {
+            entries["LOB-EN001"]["entry_id"]: 2, entries[None]["entry_id"]: 5})
+        self.assertEqual(n, 3)                               # gedeckelt auf Bestand
+        left = [(r["set_code"], r["quantity"]) for r in ydb.list_collection(self.db)
+                if r["card_id"] == card]
+        self.assertEqual(left, [("LOB-EN001", 1)])
+        [s] = [s for s in ydb.collection_surplus(self.db) if s["card_id"] == card]
+        self.assertEqual([e["entry_id"] for e in s["entries"]],
+                         [entries["LOB-EN001"]["entry_id"]])
+
+
+class DerivedViewsAndBatchTests(CardIdsTestCase):
+    def test_helpers_match_views(self):
+        owned = dict(self.query("SELECT card_id, owned FROM owned_per_card"))
+        bound = dict(self.query("SELECT card_id, bound FROM bound_per_card"))
+        self.assertTrue(owned and bound)
+        ids = set(owned) | set(bound)
+        rows = self.query(
+            f"SELECT c.id, {ydb.owned_sql('c.id')} AS o, {ydb.bound_sql('c.id')} AS b "
+            f"FROM cards c WHERE c.id IN ({','.join(map(str, ids))})")
+        for r in rows:
+            self.assertEqual(r["o"], owned.get(r["id"], 0), r["id"])
+            self.assertEqual(r["b"], bound.get(r["id"], 0), r["id"])
+        # Referenz-Decks binden nichts.
+        card = self.unowned_id
+        ref = ydb.create_deck(self.db, "Meta", kind="reference")
+        ydb.add_card_to_deck(self.db, ref, card, count=2)
+        self.assertEqual(self.scalar(
+            "SELECT COUNT(*) FROM bound_per_card WHERE card_id = ?", (card,)), 0)
+
+    def test_free_means_surplus_everywhere(self):
+        from yugioh_gui.repository import CardRepository
+        card = self.unowned_id
+        ydb.add_to_collection(self.db, card, 2)
+        repo = CardRepository(self.db)
+        def free_ids():
+            coll = {c["card_id"] for c in ydb.list_collection_cards(self.db, usage="free")}
+            search = {r["id"] for r in repo.query(ownership="free", limit=20000)}
+            surplus = {i["card_id"] for i in ydb.collection_surplus(self.db)}
+            self.assertEqual(coll, search)
+            self.assertEqual(coll, surplus)
+            return coll
+        self.assertIn(card, free_ids())
+        ydb.add_to_wishlist(self.db, card, 3)     # Wunsch 3 > Bestand 2
+        self.assertNotIn(card, free_ids())
+        ydb.set_wishlist_quantity(self.db, card, 1)
+        self.assertIn(card, free_ids())
+        [item] = [i for i in ydb.collection_surplus(self.db) if i["card_id"] == card]
+        self.assertEqual((item["surplus"], item["wish"]), (1, 1))
+
+    def test_views_are_recreated(self):
+        with ydb._conn(self.db) as conn:
+            conn.execute("DROP VIEW free_cards")
+            conn.commit()
+        ydb.ensure_schema(self.db)
+        self.assertEqual(self.scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'view' AND name IN "
+            "('own_deck_cards', 'owned_per_card', 'bound_per_card', 'free_cards')"), 4)
+
+    def test_surplus_uses_german_names(self):
+        for item in ydb.collection_surplus(self.db)[:50]:
+            card = self.query("SELECT name, name_de FROM cards WHERE id = ?",
+                              (item["card_id"],))[0]
+            self.assertEqual(item["name"], card["name_de"] or card["name"])
+
+    def test_batches_are_atomic(self):
+        a, b = self.unowned_ids(2)
+        with self.assertRaises(ValueError):
+            ydb.add_many_to_wishlist(self.db, [(a, 2), (-4711, 1)])
+        self.assertEqual(ydb.wishlist_card_ids(self.db), {})
+        ydb.add_to_wishlist(self.db, a, 3)
+        self.assertEqual(ydb.add_many_to_wishlist(self.db, [(a, 2), (b, 1)]),
+                         {a: (3, 3), b: (0, 1)})
+        self.assertEqual(ydb.add_many_to_collection(self.db, [(a, 2), (b, 0), (a, 1)]), 3)
+        prints = ydb.list_collection(self.db, card_id=a)
+        self.assertEqual([(p["set_code"], p["quantity"]) for p in prints], [(None, 3)])
+        self.assertEqual(ydb.list_collection(self.db, card_id=b), [])
+
+
 class SurplusTests(CardIdsTestCase):
     def test_surplus_is_owned_minus_needed(self):
         items = {i["card_id"]: i for i in ydb.collection_surplus(self.db)}

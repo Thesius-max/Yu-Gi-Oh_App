@@ -310,6 +310,64 @@ def _migrate(conn: sqlite3.Connection) -> None:
             existing[table].add(col)
 
 
+# Abgeleitete Sichten auf die Benutzerdaten -- zusammen mit owned_sql/
+# bound_sql/free_sql darunter die EINE Stelle fuer die Regeln
+# „Bestand je Karte“, „von eigenen Decks gebunden“ (Referenz-Decks binden
+# nichts) und „frei verfuegbar“ (Bestand > max(gebunden, Wunsch)). Werden bei
+# jedem ensure_schema neu angelegt (DROP + CREATE): so greifen geaenderte
+# Definitionen auch in bestehenden DBs, und decks.kind existiert schon
+# (_migrate laeuft vorher).
+VIEWS = """
+DROP VIEW IF EXISTS free_cards;
+DROP VIEW IF EXISTS bound_per_card;
+DROP VIEW IF EXISTS owned_per_card;
+DROP VIEW IF EXISTS own_deck_cards;
+-- Karten-Zeilen der EIGENEN Decks (Referenz-Decks binden keinen Bestand)
+-- mit Deckname; ohne Aggregat, SQLite loest die Sicht in die Abfrage auf.
+CREATE VIEW own_deck_cards AS
+    SELECT dc.deck_id, dc.card_id, dc.zone, dc.quantity, d.name AS deck_name
+    FROM deck_cards dc JOIN decks d ON d.deck_id = dc.deck_id
+    WHERE d.kind IS NULL;
+CREATE VIEW owned_per_card AS
+    SELECT card_id, SUM(quantity) AS owned
+    FROM collection GROUP BY card_id;
+CREATE VIEW bound_per_card AS
+    SELECT card_id, SUM(quantity) AS bound
+    FROM own_deck_cards GROUP BY card_id;
+CREATE VIEW free_cards AS
+    SELECT o.card_id, o.owned,
+           COALESCE(b.bound, 0) AS bound,
+           COALESCE(w.quantity, 0) AS wish,
+           o.owned - MAX(COALESCE(b.bound, 0), COALESCE(w.quantity, 0)) AS free
+    FROM owned_per_card o
+    LEFT JOIN bound_per_card b ON b.card_id = o.card_id
+    LEFT JOIN wishlist w ON w.card_id = o.card_id
+    WHERE o.owned > MAX(COALESCE(b.bound, 0), COALESCE(w.quantity, 0));
+"""
+
+
+def owned_sql(card_col: str) -> str:
+    """SQL-Ausdruck: Kopien im Bestand (alle Drucke) fuer die Karten-id in
+    'card_col'. Gleiche Regel wie die Sicht owned_per_card, aber als
+    korrelierte Abfrage auf die indizierte Tabelle -- je Zeile deutlich
+    schneller als ein Lookup in die aggregierende Sicht (Test prueft die
+    Gleichheit)."""
+    return (f"(SELECT COALESCE(SUM(col.quantity), 0) FROM collection col "
+            f"WHERE col.card_id = {card_col})")
+
+
+def bound_sql(card_col: str) -> str:
+    """SQL-Ausdruck: Kopien in allen EIGENEN Decks (Referenz-Decks binden
+    nichts) -- gleiche Regel wie bound_per_card, korreliert wie owned_sql."""
+    return (f"(SELECT COALESCE(SUM(od.quantity), 0) FROM own_deck_cards od "
+            f"WHERE od.card_id = {card_col})")
+
+
+def free_sql(card_col: str) -> str:
+    """SQL-Bedingung: Karte ist frei verfuegbar (free_cards)."""
+    return f"{card_col} IN (SELECT card_id FROM free_cards)"
+
+
 def ensure_schema(db_path: str = DEFAULT_DB) -> None:
     """Legt fehlende Tabellen an (idempotent). Auch fuer bestehende DBs,
     damit nachgeruestete Tabellen wie decks/deck_cards vorhanden sind."""
@@ -317,6 +375,8 @@ def ensure_schema(db_path: str = DEFAULT_DB) -> None:
         conn.executescript(SCHEMA)
         conn.commit()
         _migrate(conn)
+        conn.commit()
+        conn.executescript(VIEWS)
         conn.commit()
         # Ausdrucks-Index fuer die Anzeige-Namens-Sortierung (Browse-Leersuche
         # sortiert ueber 14k+ Karten nach COALESCE(name_de, name)). Bewusst

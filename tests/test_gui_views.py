@@ -1101,6 +1101,70 @@ class CollectionViewTests(_ViewTestCase):
         dlg.table.item(0, dlg.COL_NOTES).setText("später")
         self.assertEqual(ydb.list_wishlist(self.db, without_deck=True)[0]["notes"], "später")
 
+    def test_surplus_give_away(self):
+        from yugioh_gui.collection import SurplusDialog, GiveAwayDialog
+        card = self.unowned_ids(1)[0]
+        ydb.add_to_collection(self.db, card, 3)
+        ydb.add_to_collection(self.db, card, 2, set_code="LOB-EN001")
+        dlg = self.track(SurplusDialog(self.repo))
+        self.assertFalse(dlg.give_btn.isEnabled())
+        row = next(r for r in range(dlg.table.rowCount())
+                   if dlg.table.item(r, 0).data(Qt.ItemDataRole.UserRole) == card)
+        dlg.table.selectRow(row)
+        self.assertTrue(dlg.give_btn.isEnabled())
+        seen = {}
+
+        def give(d):
+            seen["ok"] = d.ok_btn.isEnabled()                # mehrere Drucke: 0 vorbelegt
+            d.spins[0][1].setValue(d.spins[0][1].maximum())
+            d.spins[1][1].setValue(1)
+            seen["note"] = d.note.text()
+            d._accept()
+            return QDialog.DialogCode.Accepted
+        self.ui.dialogs["GiveAwayDialog"] = give
+        total = sum(e["quantity"] for e in dlg._current()["entries"][:1]) + 1
+        self.assertEqual(dlg.give_away(), total)
+        self.assertFalse(seen["ok"])
+        self.assertIn(f"Abgeben: {total}", seen["note"])
+        owned = self.scalar("SELECT COALESCE(SUM(quantity),0) FROM collection "
+                            "WHERE card_id = ?", (card,))
+        self.assertEqual(owned, 5 - total)
+        self.assertEqual(dlg.given, total)
+        # Einzeldruck: Ueberschuss vorbelegt; mehr als uebrig -> Hinweis.
+        item = {"name": "X", "owned": 4, "surplus": 2,
+                "entries": [{"entry_id": 1, "quantity": 4, "set_code": None,
+                             "language": None, "rarity": None, "edition": None,
+                             "condition": None}]}
+        g = self.track(GiveAwayDialog(item))
+        self.assertEqual(g.total(), 2)
+        g.spins[0][1].setValue(3)
+        self.assertIn("1 mehr als übrig", g.note.text())
+
+    def test_shopping_list_deck_filter(self):
+        from yugioh_gui.deck_dialogs import ShoppingListDialog
+        a = self.unowned_ids(1)[0]
+        deck = ydb.create_deck(self.db, "AAA Einkauf")
+        ydb.add_card_to_deck(self.db, deck, a, count=2)
+        dlg = self.track(ShoppingListDialog(self.repo, deck_id=deck))
+        self.assertEqual(dlg.deck_cb.currentData(), deck)
+        ids = [dlg.table.item(r, 0).data(Qt.ItemDataRole.UserRole)
+               for r in range(dlg.table.rowCount())]
+        self.assertEqual(ids, [i["card_id"] for i in ydb.deck_shopping_list(self.db, deck)])
+        self.assertIn(a, ids)
+        self.assertIn("für AAA Einkauf", dlg.summary.text())
+        self.assertIn("dieses Deck", dlg.hint.text())
+        dlg.table.selectRow(ids.index(a))
+        dlg.mark_bought()
+        self.assertNotIn(a, [dlg.table.item(r, 0).data(Qt.ItemDataRole.UserRole)
+                             for r in range(dlg.table.rowCount())])
+        path = os.path.join(self._dir, "einkauf_deck")
+        self.ui.save_paths.append((path, "Textdatei (*.txt)"))
+        dlg._export()
+        with open(path + ".txt", encoding="utf-8") as fh:
+            self.assertTrue(fh.readline().startswith("Einkaufsliste — für AAA Einkauf"))
+        dlg.deck_cb.setCurrentIndex(0)                       # alle Decks
+        self.assertEqual(dlg.table.rowCount(), len(ydb.shopping_list(self.db)))
+
     def test_surplus_dialog(self):
         from yugioh_gui.collection import SurplusDialog
         dlg = self.track(SurplusDialog(self.repo))

@@ -371,20 +371,36 @@ class ShoppingListDialog(QDialog):
     gleichzeitig aus dem Bestand zu bauen (Referenz-Decks zaehlen nicht).
     Doppelklick zeigt die Karte, 'Exportieren…' schreibt .txt/.pdf/.md/.csv,
     'Gekauft' bucht die markierten Karten mit ihrer Fehlmenge in die
-    Sammlung (Druck ohne Set; 'bought' zaehlt die gebuchten Karten)."""
+    Sammlung (Druck ohne Set; 'bought' zaehlt die gebuchten Karten). Die
+    Deck-Auswahl zeigt nur, was einem Deck fehlt (wie „⚠ fehlt n“)."""
 
     COLUMNS = ["Karte", "Fehlt", "Benötigt", "Im Bestand", "Decks"]
 
-    def __init__(self, repo: CardRepository, parent=None):
+    def __init__(self, repo: CardRepository, parent=None,
+                 deck_id: int | None = None):
         super().__init__(parent)
         self.repo = repo
         self.bought = 0
         self.setWindowTitle("Einkaufsliste — eigene Decks und Wunschliste")
         self.resize(760, 520)
         lay = QVBoxLayout(self)
+        top = QHBoxLayout()
         self.summary = QLabel()
         self.summary.setWordWrap(True)
-        lay.addWidget(self.summary)
+        top.addWidget(self.summary, stretch=1)
+        top.addWidget(QLabel("Deck:"))
+        self.deck_cb = QComboBox()
+        self.deck_cb.addItem("(alle + Wunschliste)", None)
+        for d in ydb.list_decks(repo.db_path):
+            self.deck_cb.addItem(d["name"], d["deck_id"])
+        self.deck_cb.setToolTip(
+            "Nur zeigen, was diesem Deck fehlt — wie „⚠ fehlt n“ im Deck-Tab "
+            "(Kopien in anderen eigenen Decks binden Bestand)")
+        if deck_id is not None:
+            self.deck_cb.setCurrentIndex(max(self.deck_cb.findData(deck_id), 0))
+        self.deck_cb.currentIndexChanged.connect(lambda _i: self.reload())
+        top.addWidget(self.deck_cb)
+        lay.addLayout(top)
         self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -398,9 +414,7 @@ class ShoppingListDialog(QDialog):
         self.table.itemSelectionChanged.connect(self._update_buttons)
         lay.addWidget(self.table, stretch=1)
         row = QHBoxLayout()
-        hint = QLabel("Bedarf = alle eigenen Decks gleichzeitig aufgebaut "
-                      "(Kopien in anderen Decks binden Bestand), mindestens "
-                      "die Menge auf der Wunschliste.")
+        self.hint = hint = QLabel()
         hint.setWordWrap(True)
         hint.setObjectName("HintLabel")
         row.addWidget(hint, stretch=1)
@@ -420,8 +434,22 @@ class ShoppingListDialog(QDialog):
         lay.addLayout(row)
         self.reload()
 
+    def _deck(self) -> int | None:
+        return self.deck_cb.currentData()
+
+    def _scope(self) -> str:
+        return "" if self._deck() is None else f"für {self.deck_cb.currentText()}"
+
     def reload(self) -> None:
-        items = ydb.shopping_list(self.repo.db_path)
+        deck = self._deck()
+        items = (ydb.shopping_list(self.repo.db_path) if deck is None
+                 else ydb.deck_shopping_list(self.repo.db_path, deck))
+        self.hint.setText(
+            "Bedarf = alle eigenen Decks gleichzeitig aufgebaut (Kopien in "
+            "anderen Decks binden Bestand), mindestens die Menge auf der "
+            "Wunschliste." if deck is None else
+            "Bedarf = dieses Deck; Kopien, die in anderen eigenen Decks "
+            "stecken, zählen als gebunden (wie „⚠ fehlt n“ im Deck-Tab).")
         self.table.setRowCount(0)
         for item in items:
             r = self.table.rowCount()
@@ -440,10 +468,16 @@ class ShoppingListDialog(QDialog):
                 sources.append(f"Wunschliste {item['wish']}x")
             self.table.setItem(r, 4, QTableWidgetItem(", ".join(sources)))
         copies = sum(i["missing"] for i in items)
-        self.summary.setText(
-            f"{len(items)} Karte(n), {copies} fehlende Kopie(n)." if items
-            else "Es fehlt nichts — alle eigenen Decks sind aus dem Bestand "
-                 "baubar, die Wunschliste ist erfüllt.")
+        scope = self._scope()
+        if items:
+            self.summary.setText(f"{len(items)} Karte(n), {copies} fehlende "
+                                 "Kopie(n)" + (f" {scope}." if scope else "."))
+        elif scope:
+            self.summary.setText("Es fehlt nichts — dieses Deck ist aus dem "
+                                 "Bestand baubar.")
+        else:
+            self.summary.setText("Es fehlt nichts — alle eigenen Decks sind aus "
+                                 "dem Bestand baubar, die Wunschliste ist erfüllt.")
         self.export_btn.setEnabled(bool(items))
         self._update_buttons()
 
@@ -477,8 +511,8 @@ class ShoppingListDialog(QDialog):
             "Sammlung-Tab über „Drucke“ nachtragen.")
         if answer != QMessageBox.StandardButton.Yes:
             return 0
-        for card_id, _name, n in chosen:
-            ydb.add_to_collection(self.repo.db_path, card_id, n)
+        ydb.add_many_to_collection(self.repo.db_path,
+                                   [(card_id, n) for card_id, _name, n in chosen])
         self.bought += len(chosen)
         self.reload()
         navigation.show_status(f"In die Sammlung gebucht: {what}")
@@ -502,16 +536,16 @@ class ShoppingListDialog(QDialog):
             {"Text": ".txt", "PDF": ".pdf", "Markdown": ".md", "CSV": ".csv"},
             default_ext=".txt",
         )
-        db = self.repo.db_path
+        db, deck, scope = self.repo.db_path, self._deck(), self._scope()
         try:
             if ext == ".csv":
-                write_csv_file(path, ydb.export_shopping_list_csv(db))
+                write_csv_file(path, ydb.export_shopping_list_csv(db, deck))
             elif ext == ".md":
-                write_text_file(path, ydb.export_shopping_list_markdown(db))
+                write_text_file(path, ydb.export_shopping_list_markdown(db, deck, scope))
             elif ext == ".pdf":
-                write_text_pdf(path, ydb.export_shopping_list_text(db))
+                write_text_pdf(path, ydb.export_shopping_list_text(db, deck, scope))
             else:
-                write_text_file(path, ydb.export_shopping_list_text(db))
+                write_text_file(path, ydb.export_shopping_list_text(db, deck, scope))
         except OSError as exc:
             QMessageBox.warning(self, "Export fehlgeschlagen", str(exc))
             return

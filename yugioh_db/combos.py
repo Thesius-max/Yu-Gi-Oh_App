@@ -12,7 +12,7 @@ import re
 import sqlite3
 from typing import Iterable, Optional
 
-from .schema import _conn, _like_contains
+from .schema import _conn, _like_contains, owned_sql
 
 
 # ---------------------------------------------------------------------------
@@ -387,11 +387,10 @@ def _combo_coverage_deck(conn: sqlite3.Connection, combo_id: int, deck_id: int) 
 def _combo_coverage_collection(conn: sqlite3.Connection, combo_id: int) -> dict:
     """Abdeckung gegen die Sammlung auf einer offenen Verbindung."""
     pieces = conn.execute(
-        """SELECT cc.card_id, COALESCE(c.name_de, c.name) AS name,
+        f"""SELECT cc.card_id, COALESCE(c.name_de, c.name) AS name,
                   c.type, c.frame_type,
                   cc.quantity AS needed,
-                  COALESCE((SELECT SUM(col.quantity) FROM collection col
-                            WHERE col.card_id = cc.card_id), 0) AS have
+                  {owned_sql("cc.card_id")} AS have
            FROM combo_cards cc JOIN cards c ON c.id = cc.card_id
            WHERE cc.combo_id = ? ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name)""",
         (combo_id,),
