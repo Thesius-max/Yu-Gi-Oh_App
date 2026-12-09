@@ -289,6 +289,7 @@ class MainWindow(QMainWindow):
         s.setValue("coll/arch", cv.filter_arch.currentData() or "")
         s.setValue("coll/untranslated", cv.filter_untranslated.isChecked())
         s.setValue("coll/in_text", cv.filter_in_text.isChecked())
+        s.setValue("coll/use", cv.filter_use.currentData() or "")
         s.setValue("play/rules", self.playtest_view.rule_mode)
 
     def _restore_session_state(self) -> None:
@@ -305,13 +306,14 @@ class MainWindow(QMainWindow):
         widgets = (
             cv.filter_text, cv.filter_cat, cv.filter_attr,
             cv.filter_arch, cv.filter_untranslated, cv.filter_in_text,
+            cv.filter_use,
         )
         for w in widgets:
             w.blockSignals(True)
         cv.filter_text.setText(s.value("coll/text", "") or "")
         for combo, key in (
             (cv.filter_cat, "coll/cat"), (cv.filter_attr, "coll/attr"),
-            (cv.filter_arch, "coll/arch"),
+            (cv.filter_arch, "coll/arch"), (cv.filter_use, "coll/use"),
         ):
             idx = combo.findData(s.value(key, "") or None)
             combo.setCurrentIndex(max(idx, 0))

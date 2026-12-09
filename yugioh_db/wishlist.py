@@ -79,11 +79,25 @@ def wishlist_quantity(db_path: str, card_id: int) -> int:
     return int(row["quantity"]) if row else 0
 
 
-def list_wishlist(db_path: str) -> list[dict]:
+def list_wishlist(db_path: str, deck_id: Optional[int] = None,
+                  without_deck: bool = False) -> list[dict]:
     """Wunschliste nach Name: je Karte 'card_id', 'name', 'name_en',
     'quantity' (Ziel), 'owned', 'missing' (= Ziel - Bestand, >= 0),
-    'notes', 'added'."""
+    'notes', 'added', 'decks' [(Deckname, Kopien)] und 'deck_ids' -- die
+    eigenen Decks, in denen die Karte steckt (Referenz-Decks zaehlen nicht).
+    deck_id: nur Wuensche fuer dieses Deck; without_deck: nur Wuensche, die
+    in keinem eigenen Deck stecken."""
     with _conn(db_path) as conn:
+        in_decks: dict[int, list] = {}
+        for r in conn.execute(
+                """SELECT dc.card_id, d.deck_id, d.name, SUM(dc.quantity) AS n
+                   FROM deck_cards dc JOIN decks d ON d.deck_id = dc.deck_id
+                   WHERE d.kind IS NULL
+                     AND dc.card_id IN (SELECT card_id FROM wishlist)
+                   GROUP BY dc.card_id, d.deck_id
+                   ORDER BY sortkey(d.name), d.name"""):
+            in_decks.setdefault(r["card_id"], []).append(
+                (r["deck_id"], r["name"], int(r["n"])))
         rows = conn.execute(
             """SELECT w.card_id, w.quantity, w.notes, w.added,
                       COALESCE(c.name_de, c.name) AS name, c.name AS name_en,
@@ -92,12 +106,22 @@ def list_wishlist(db_path: str) -> list[dict]:
                FROM wishlist w JOIN cards c ON c.id = w.card_id
                ORDER BY sortkey(COALESCE(c.name_de, c.name)), COALESCE(c.name_de, c.name)"""
         ).fetchall()
-    return [{
-        "card_id": r["card_id"], "name": r["name"], "name_en": r["name_en"],
-        "quantity": r["quantity"], "owned": r["owned"],
-        "missing": max(0, r["quantity"] - r["owned"]),
-        "notes": r["notes"], "added": r["added"],
-    } for r in rows]
+    out = []
+    for r in rows:
+        decks = in_decks.get(r["card_id"], [])
+        ids = [d for d, _n, _c in decks]
+        if deck_id is not None and deck_id not in ids:
+            continue
+        if without_deck and decks:
+            continue
+        out.append({
+            "card_id": r["card_id"], "name": r["name"], "name_en": r["name_en"],
+            "quantity": r["quantity"], "owned": r["owned"],
+            "missing": max(0, r["quantity"] - r["owned"]),
+            "notes": r["notes"], "added": r["added"],
+            "decks": [(name, n) for _d, name, n in decks], "deck_ids": ids,
+        })
+    return out
 
 
 def wishlist_card_ids(db_path: str) -> dict[int, int]:

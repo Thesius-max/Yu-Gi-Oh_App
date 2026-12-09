@@ -105,6 +105,51 @@ class DeckShortageWishTests(CardIdsTestCase):
         self.assertEqual(item["missing"], 1)
 
 
+class WishlistDeckAndUsageTests(CardIdsTestCase):
+    def test_wishes_know_their_decks(self):
+        a, b = self.unowned_ids(2)
+        own = ydb.create_deck(self.db, "Eigen")
+        ref = ydb.create_deck(self.db, "Meta", kind="reference")
+        ydb.add_card_to_deck(self.db, own, a, count=2)
+        ydb.add_card_to_deck(self.db, ref, b, count=3)      # Referenz zaehlt nicht
+        ydb.add_to_wishlist(self.db, a, 2)
+        ydb.add_to_wishlist(self.db, b)
+        items = {w["card_id"]: w for w in ydb.list_wishlist(self.db)}
+        self.assertEqual((items[a]["decks"], items[a]["deck_ids"]), ([("Eigen", 2)], [own]))
+        self.assertEqual(items[b]["decks"], [])
+        self.assertEqual([w["card_id"] for w in ydb.list_wishlist(self.db, deck_id=own)], [a])
+        self.assertEqual([w["card_id"] for w in ydb.list_wishlist(self.db, without_deck=True)], [b])
+        text = ydb.export_wishlist_text(self.db, deck_id=own, scope="für Eigen")
+        self.assertTrue(text.startswith("Wunschliste — für Eigen"))
+        self.assertIn("für Eigen 2x", text)
+        csv_lines = ydb.export_wishlist_csv(self.db).strip().splitlines()
+        self.assertIn("Decks", csv_lines[0].split(";"))
+        self.assertEqual(len(csv_lines), 3)
+
+    def test_collection_usage_filter(self):
+        cards = {c["card_id"]: c for c in ydb.list_collection_cards(self.db)}
+        free = {c["card_id"] for c in ydb.list_collection_cards(self.db, usage="free")}
+        in_decks = {c["card_id"] for c in ydb.list_collection_cards(self.db, usage="in_decks")}
+        self.assertTrue(free and in_decks)
+        for cid, c in cards.items():
+            bound = ydb.card_bound_in_decks(self.db, cid)
+            self.assertEqual(cid in free, c["quantity"] > bound, cid)
+            self.assertEqual(cid in in_decks, bound > 0, cid)
+        # Ohne Wuensche = Ueberschussliste ohne 'behalten'.
+        self.assertEqual(free, {i["card_id"] for i in ydb.collection_surplus(self.db)})
+        # Filter wirkt je Karte: alle Drucke bleiben.
+        cid = next(iter(free))
+        [card] = [c for c in ydb.list_collection_cards(self.db, usage="free")
+                  if c["card_id"] == cid]
+        self.assertEqual(card["quantity"], cards[cid]["quantity"])
+        self.assertEqual(ydb.list_collection_cards(self.db, usage="wish"), [])
+        ydb.add_to_wishlist(self.db, cid, 1)
+        self.assertEqual([c["card_id"] for c in
+                          ydb.list_collection_cards(self.db, usage="wish")], [cid])
+        self.assertIn("frei verfügbar", ydb.export_collection_text(self.db, usage="free")
+                      .splitlines()[0])
+
+
 class SurplusTests(CardIdsTestCase):
     def test_surplus_is_owned_minus_needed(self):
         items = {i["card_id"]: i for i in ydb.collection_surplus(self.db)}

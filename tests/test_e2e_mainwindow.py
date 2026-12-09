@@ -973,6 +973,7 @@ class SessionStateTests(E2ETestCase):
         cv.filter_cat.setCurrentIndex(cv.filter_cat.findData("monster"))
         cv.filter_untranslated.setChecked(True)
         cv.filter_in_text.setChecked(True)
+        cv.filter_use.setCurrentIndex(cv.filter_use.findData("free"))
         w.deck_view.select_deck(self.own_deck("Sky Striker"))
         w.tabs.setCurrentWidget(w.deck_view)
         w.playtest_view.set_rule_mode("enforce")
@@ -993,10 +994,12 @@ class SessionStateTests(E2ETestCase):
         self.assertEqual(cv2.filter_cat.currentData(), "monster")
         self.assertTrue(cv2.filter_untranslated.isChecked())
         self.assertTrue(cv2.filter_in_text.isChecked())
+        self.assertEqual(cv2.filter_use.currentData(), "free")
         shown = [cv2.table.item(r, 0).text() for r in range(cv2.table.rowCount())
                  if cv2._card_id_at(r) is not None]
         expected = ydb.list_collection_cards(self.db, text="Drache", category="monster",
-                                             untranslated_only=True, in_text=True)
+                                             untranslated_only=True, in_text=True,
+                                             usage="free")
         self.assertEqual(len(shown), len(expected))
 
     def test_font_scale_is_remembered(self):

@@ -838,6 +838,7 @@ class CollectionViewTests(_ViewTestCase):
             self.db, text="friedhof", in_text=True)))
         view.filter_cat.setCurrentIndex(view.filter_cat.findData("spell"))
         view.filter_untranslated.setChecked(True)
+        view.filter_use.setCurrentIndex(view.filter_use.findData("free"))
         calls = []
         orig = view._apply_filters
         view._apply_filters = lambda: (calls.append(1), orig())[1]
@@ -847,7 +848,31 @@ class CollectionViewTests(_ViewTestCase):
         self.assertFalse(view.filter_in_text.isChecked())
         self.assertFalse(view.filter_untranslated.isChecked())
         self.assertIsNone(view.filter_cat.currentData())
+        self.assertIsNone(view.filter_use.currentData())
         self.assertEqual(len(self._data_rows(view)), all_rows)
+
+    def test_usage_filter(self):
+        view = self.track(CollectionView(self.repo))
+        self.assertEqual([view.filter_use.itemData(i) for i in range(view.filter_use.count())],
+                         [None, "free", "in_decks", "wish"])
+        for key in ("free", "in_decks"):
+            view.filter_use.setCurrentIndex(view.filter_use.findData(key))
+            self.assertEqual(len(self._data_rows(view)),
+                             len(ydb.list_collection_cards(self.db, usage=key)))
+            self.assertTrue(view._filters_active())
+        owned = ydb.list_collection_cards(self.db)[0]["card_id"]
+        ydb.add_to_wishlist(self.db, owned, 4)
+        view.filter_use.setCurrentIndex(view.filter_use.findData("wish"))
+        rows = self._data_rows(view)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(view.table.item(rows[0], 0).text().endswith("★"))
+        # Export folgt dem Filter.
+        path = os.path.join(self._dir, "wunsch_sammlung")
+        self.ui.save_paths.append((path, "Textdatei (*.txt)"))
+        view._export()
+        with open(path + ".txt", encoding="utf-8") as fh:
+            self.assertIn("auf der Wunschliste", fh.readline())
+
 
     def test_set_overview_dialog_filters_collection(self):
         from yugioh_gui.collection import SetOverviewDialog
@@ -1049,6 +1074,32 @@ class CollectionViewTests(_ViewTestCase):
         dlg.table.setCurrentCell(0, 0)
         dlg._remove()
         self.assertEqual(ydb.list_wishlist(self.db), [])
+
+    def test_wishlist_dialog_deck_filter(self):
+        from yugioh_gui.collection import WishlistDialog
+        a, b = self.unowned_ids(2)
+        deck = ydb.create_deck(self.db, "AAA Wunschdeck")
+        ydb.add_card_to_deck(self.db, deck, a, count=2)
+        ydb.add_to_wishlist(self.db, a, 2)
+        ydb.add_to_wishlist(self.db, b, 1)
+        dlg = self.track(WishlistDialog(self.repo))
+        ids = lambda: [dlg._card_at(r) for r in range(dlg.table.rowCount())]
+        self.assertEqual(sorted(ids()), sorted([a, b]))
+        row = ids().index(a)
+        self.assertEqual(dlg.table.item(row, dlg.COL_DECKS).text(), "AAA Wunschdeck 2x")
+        dlg.deck_cb.setCurrentIndex(dlg.deck_cb.findData(deck))
+        self.assertEqual(ids(), [a])
+        self.assertIn("für AAA Wunschdeck", dlg.summary.text())
+        path = os.path.join(self._dir, "wunsch_deck")
+        self.ui.save_paths.append((path, "CSV für Excel (*.csv)"))
+        dlg.export_btn.click()
+        with open(path + ".csv", encoding="utf-8-sig") as fh:
+            self.assertEqual(len(fh.read().strip().splitlines()), 2)
+        dlg.deck_cb.setCurrentIndex(dlg.deck_cb.findData(dlg.NO_DECK))
+        self.assertEqual(ids(), [b])
+        # Notiz-Spalte bleibt editierbar (Spalte verschoben).
+        dlg.table.item(0, dlg.COL_NOTES).setText("später")
+        self.assertEqual(ydb.list_wishlist(self.db, without_deck=True)[0]["notes"], "später")
 
     def test_surplus_dialog(self):
         from yugioh_gui.collection import SurplusDialog

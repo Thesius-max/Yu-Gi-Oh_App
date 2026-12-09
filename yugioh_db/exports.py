@@ -23,7 +23,7 @@ from .cards import (
 )
 from .wishlist import collection_surplus, list_wishlist
 from .collection import (
-    collection_set_overview, list_collection_cards, prints_summary, set_missing_cards,
+    COLLECTION_USAGE, collection_set_overview, list_collection_cards, prints_summary, set_missing_cards,
 )
 from .combos import (
     COMBO_ROLES, ROLE_LABEL, combo_cards, combo_coverage, combo_steps,
@@ -163,6 +163,7 @@ def _export_filter_note(
     text: Optional[str], category: Optional[str],
     attribute: Optional[str], archetype: Optional[str],
     untranslated_only: bool = False, in_text: bool = False,
+    usage: Optional[str] = None,
 ) -> str:
     """Kurzbeschreibung der aktiven Sammlungs-Filter (leer = keine)."""
     parts = []
@@ -176,6 +177,8 @@ def _export_filter_note(
         parts.append(f"Archetyp={archetype}")
     if untranslated_only:
         parts.append("nur unübersetzte")
+    if usage:
+        parts.append(dict(COLLECTION_USAGE).get(usage, usage))
     return " · ".join(parts)
 
 
@@ -341,6 +344,7 @@ def export_collection_text(
     db_path: str, text: Optional[str] = None, category: Optional[str] = None,
     attribute: Optional[str] = None, archetype: Optional[str] = None,
     untranslated_only: bool = False, in_text: bool = False,
+    usage: Optional[str] = None,
 ) -> str:
     """Sammlung als lesbarer Text -- **eine Zeile je Karte** mit Gesamtmenge
     und Aufschluesselung nach Drucken, gruppiert nach Kartenklasse.
@@ -348,10 +352,10 @@ def export_collection_text(
     ist es die gesamte Sammlung."""
     cards = list_collection_cards(
         db_path, text, category, attribute, archetype,
-        untranslated_only=untranslated_only, in_text=in_text,
+        untranslated_only=untranslated_only, in_text=in_text, usage=usage,
     )
     note = _export_filter_note(
-        text, category, attribute, archetype, untranslated_only, in_text
+        text, category, attribute, archetype, untranslated_only, in_text, usage
     )
     total = sum(c["quantity"] for c in cards)
     n_prints = sum(len(c["prints"]) for c in cards)
@@ -384,17 +388,18 @@ def export_collection_markdown(
     db_path: str, text: Optional[str] = None, category: Optional[str] = None,
     attribute: Optional[str] = None, archetype: Optional[str] = None,
     untranslated_only: bool = False, in_text: bool = False,
+    usage: Optional[str] = None,
 ) -> str:
     """Sammlung als Markdown-Bestandsliste: je Karte Gesamtmenge, Typzeile,
     Archetyp und Drucke -- bewusst **ohne Effekttext** (Effekttexte gibt es
     nur im Deck-Export). Gleiche Filter wie die Sammlungs-Ansicht."""
     cards = list_collection_cards(
         db_path, text, category, attribute, archetype,
-        untranslated_only=untranslated_only, in_text=in_text,
+        untranslated_only=untranslated_only, in_text=in_text, usage=usage,
     )
     details = _card_details(db_path, [c["card_id"] for c in cards])
     note = _export_filter_note(
-        text, category, attribute, archetype, untranslated_only, in_text
+        text, category, attribute, archetype, untranslated_only, in_text, usage
     )
     lines = [
         "# Yu-Gi-Oh!-Sammlung" + (f" — {note}" if note else ""),
@@ -428,13 +433,14 @@ def export_collection_csv(
     db_path: str, text: Optional[str] = None, category: Optional[str] = None,
     attribute: Optional[str] = None, archetype: Optional[str] = None,
     untranslated_only: bool = False, in_text: bool = False,
+    usage: Optional[str] = None,
 ) -> str:
     """Sammlung als CSV (Semikolon, fuer Excel): **eine Zeile je Karte**
     mit Gesamtmenge, Kartendaten, Drucken (Aufschluesselung) und Notizen --
     ohne Effekttext. Gleiche Filter wie die Sammlungs-Ansicht."""
     cards = list_collection_cards(
         db_path, text, category, attribute, archetype,
-        untranslated_only=untranslated_only, in_text=in_text,
+        untranslated_only=untranslated_only, in_text=in_text, usage=usage,
     )
     details = _card_details(db_path, [c["card_id"] for c in cards])
     header = ("Anzahl",) + _CARD_COLUMNS + ("Drucke", "Notizen")
@@ -722,29 +728,39 @@ def export_set_missing_csv(db_path: str, prefix: str) -> str:
 
 # -- Wunschliste / Ueberschuss -------------------------------------------------
 
-def export_wishlist_text(db_path: str) -> str:
-    """Wunschliste als lesbare Liste (.txt/.pdf)."""
-    items = list_wishlist(db_path)
-    out = ["Wunschliste", f"Stand: {datetime.date.today().strftime('%d.%m.%Y')} · "
+def _wish_decks(item: dict) -> str:
+    return ", ".join(f"{d} {n}x" for d, n in item["decks"])
+
+
+def export_wishlist_text(db_path: str, deck_id: Optional[int] = None,
+                         without_deck: bool = False, scope: str = "") -> str:
+    """Wunschliste als lesbare Liste (.txt/.pdf); Filter wie list_wishlist,
+    'scope' beschriftet ihn im Titel (z. B. 'für RDA-Mitsu')."""
+    items = list_wishlist(db_path, deck_id, without_deck)
+    title = "Wunschliste" + (f" — {scope}" if scope else "")
+    out = [title, f"Stand: {datetime.date.today().strftime('%d.%m.%Y')} · "
            f"{len(items)} Karte(n), {sum(i['missing'] for i in items)} Kopie(n) fehlen", ""]
     if not items:
         out.append("  (leer)")
     for i in items:
         state = f"fehlt {i['missing']}" if i["missing"] else "erfüllt"
         note = f" — {i['notes']}" if i["notes"] else ""
+        decks = f"; für {_wish_decks(i)}" if i["decks"] else ""
         out.append(f"  {i['quantity']}x {i['name']}   (im Bestand {i['owned']}, "
-                   f"{state}){note}")
+                   f"{state}{decks}){note}")
     return "\n".join(out) + "\n"
 
 
-def export_wishlist_csv(db_path: str) -> str:
-    """Wunschliste als CSV fuer Excel (Kartenspalten wie die Sammlung)."""
-    items = list_wishlist(db_path)
+def export_wishlist_csv(db_path: str, deck_id: Optional[int] = None,
+                        without_deck: bool = False) -> str:
+    """Wunschliste als CSV fuer Excel (Kartenspalten wie die Sammlung);
+    Filter wie list_wishlist."""
+    items = list_wishlist(db_path, deck_id, without_deck)
     details = _card_details(db_path, [i["card_id"] for i in items])
-    header = ("Wunsch",) + _CARD_COLUMNS + ("Im Bestand", "Fehlt", "Notizen")
+    header = ("Wunsch",) + _CARD_COLUMNS + ("Im Bestand", "Fehlt", "Decks", "Notizen")
     return _to_csv(header, [
         [i["quantity"]] + _card_csv_cells(i["card_id"], details.get(i["card_id"]))
-        + [i["owned"], i["missing"], i["notes"] or ""]
+        + [i["owned"], i["missing"], _wish_decks(i), i["notes"] or ""]
         for i in items
     ])
 

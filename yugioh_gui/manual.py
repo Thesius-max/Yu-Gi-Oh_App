@@ -196,6 +196,9 @@ im Suche-Tab folgen bei einer Texteingabe der Relevanz.
   alle Filter auf einmal.
 - **Nur unübersetzte** — zeigt nur Karten ohne deutsche Übersetzung. Solche
   Karten sind in der Tabelle **orange** markiert; die Zusammenfassung zählt sie.
+- **Verwendung** (Auswahl oben neben der Zusammenfassung): *frei verfügbar*
+  (mehr Kopien, als deine eigenen Decks binden), *in eigenen Decks* oder *auf
+  der Wunschliste*. Der Export folgt auch diesem Filter.
 - **Menge** ändern: Doppelklick auf die Mengen-Zelle — direkt, solange die
   Karte nur einen Druck hat; bei mehreren Drucken öffnet sich stattdessen
   der Drucke-Dialog.
@@ -242,6 +245,9 @@ im Suche-Tab folgen bei einer Texteingabe der Relevanz.
   Bestand dagegen. Menge und Notiz änderst du per Doppelklick, **+ Karte…**
   sucht eine Karte, **Erfüllte entfernen** räumt Wünsche ab, die du
   inzwischen besitzt, **Exportieren…** schreibt `.txt`, `.pdf` oder `.csv`.
+  **Für Decks** zeigt, in welchen eigenen Decks die Karte steckt; die Auswahl
+  **Deck:** oben zeigt nur die Wünsche für ein Deck (oder *ohne Deck*), und
+  der Export übernimmt diese Auswahl — so wird daraus eine Kaufliste je Deck.
   Offene Wünsche erscheinen auch in der **Einkaufsliste** des Deck-Tabs.
   In der Sammlungstabelle steht hinter Wunschkarten ein **★**.
 - **Listen ▾ → Überschuss / Tausch…** — Karten, von denen du **mehr** hast,
@@ -252,7 +258,7 @@ im Suche-Tab folgen bei einer Texteingabe der Relevanz.
   Drucke du hast — als Tausch- oder Verkaufsliste exportierbar
   (`.txt`/`.pdf`/`.csv`).
 - **Aktualisieren** — Liste neu laden.
-- **Ausgewählte Karte entfernen** — nimmt die markierte Karte mit allen
+- **Karte entfernen** — nimmt die markierte Karte mit allen
   Drucken aus dem Bestand (einzelne Drucke entfernst du im Drucke-Dialog).
 
 Identische Drucke einer Karte (gleiches Set, gleiche Seltenheit, Sprache,

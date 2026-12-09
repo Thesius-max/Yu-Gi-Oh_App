@@ -303,6 +303,23 @@ def _collection_text_clause(text: str, in_text: bool) -> tuple[str, list]:
     return "(" + " OR ".join(parts) + ")", args
 
 
+# Verwendungs-Filter der Sammlung (je Karte; Referenz-Decks binden nichts).
+_OWN_DECK_COPIES = ("(SELECT COALESCE(SUM(dc.quantity), 0) FROM deck_cards dc "
+                    "JOIN decks d ON d.deck_id = dc.deck_id "
+                    "WHERE dc.card_id = c.id AND d.kind IS NULL)")
+_USAGE_SQL = {
+    "free": ("(SELECT SUM(x.quantity) FROM collection x WHERE x.card_id = c.id) > "
+             + _OWN_DECK_COPIES),
+    "in_decks": _OWN_DECK_COPIES + " > 0",
+    "wish": "EXISTS (SELECT 1 FROM wishlist w WHERE w.card_id = c.id)",
+}
+COLLECTION_USAGE = (
+    ("free", "frei verfügbar"),
+    ("in_decks", "in eigenen Decks"),
+    ("wish", "auf der Wunschliste"),
+)
+
+
 def list_collection(
     db_path: str,
     text: Optional[str] = None,
@@ -311,13 +328,16 @@ def list_collection(
     archetype: Optional[str] = None,
     untranslated_only: bool = False,
     in_text: bool = False,
+    usage: Optional[str] = None,
 ) -> list[sqlite3.Row]:
     """Bestandseintraege mit Kartenname -- ein Eintrag (Druck) pro Zeile,
     alphabetisch (name_sort_key). Optional gefiltert: text (Name de/en,
     Passcode, Set-Nummer/-Kuerzel; mit in_text auch der Kartentext),
     category (card_category-Wert 'monster'/'spell'/'trap'/'other' oder
     collection_class-Wert 'main_monster'/'extra_monster'), attribute,
-    archetype, untranslated_only (name_de IS NULL). Alle Filter wirken je
+    archetype, untranslated_only (name_de IS NULL), usage (COLLECTION_USAGE:
+    'free' = mehr Kopien als eigene Decks binden, 'in_decks' = in einem
+    eigenen Deck, 'wish' = auf der Wunschliste). Alle Filter wirken je
     Karte -- es fallen nie einzelne Drucke einer passenden Karte weg."""
     sql = """SELECT col.entry_id, col.card_id, c.name, c.name_de, c.type,
                     c.frame_type, c.attribute, c.archetype,
@@ -345,6 +365,8 @@ def list_collection(
         else:
             where.append(f"({cls}) = ?")
             args.append(category)
+    if usage in _USAGE_SQL:
+        where.append(_USAGE_SQL[usage])
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += (" ORDER BY sortkey(COALESCE(c.name_de, c.name)), "
@@ -387,6 +409,7 @@ def list_collection_cards(
     archetype: Optional[str] = None,
     untranslated_only: bool = False,
     in_text: bool = False,
+    usage: Optional[str] = None,
 ) -> list[dict]:
     """Bestand **je Karte** (gleiche Filter wie list_collection): eine
     Karte ist ein Eintrag mit Gesamtmenge; 'prints' enthaelt die einzelnen
@@ -395,7 +418,7 @@ def list_collection_cards(
     cards: dict[int, dict] = {}
     for r in list_collection(db_path, text, category, attribute, archetype,
                              untranslated_only=untranslated_only,
-                             in_text=in_text):
+                             in_text=in_text, usage=usage):
         card = cards.get(r["card_id"])
         if card is None:
             card = cards[r["card_id"]] = {

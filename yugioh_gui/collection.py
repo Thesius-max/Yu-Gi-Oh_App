@@ -600,20 +600,35 @@ class WishlistDialog(QDialog):
     """Wunschliste pflegen: Ziel-Menge (so viele willst du insgesamt
     besitzen) und Notiz je Karte, Karten hinzufuegen/entfernen, erfuellte
     Wuensche aufraeumen, exportieren. Fehlende Wuensche erscheinen auch in
-    der Einkaufsliste des Deck-Tabs."""
+    der Einkaufsliste des Deck-Tabs. 'Für' zeigt, in welchen eigenen Decks
+    eine Karte steckt; die Deck-Auswahl oben filtert danach (auch den
+    Export)."""
 
-    COLUMNS = ["Karte", "Wunsch", "Im Bestand", "Fehlt", "Notiz"]
-    COL_QTY, COL_NOTES = 1, 4
+    COLUMNS = ["Karte", "Wunsch", "Im Bestand", "Fehlt", "Für Decks", "Notiz"]
+    COL_QTY, COL_DECKS, COL_NOTES = 1, 4, 5
+    NO_DECK = -1                    # Daten des Eintrags „ohne Deck“
 
     def __init__(self, repo: CardRepository, parent=None):
         super().__init__(parent)
         self.repo = repo
         self.setWindowTitle("Wunschliste")
-        self.resize(720, 520)
+        self.resize(820, 520)
         lay = QVBoxLayout(self)
+        top = QHBoxLayout()
         self.summary = QLabel()
         self.summary.setWordWrap(True)
-        lay.addWidget(self.summary)
+        top.addWidget(self.summary, stretch=1)
+        top.addWidget(QLabel("Deck:"))
+        self.deck_cb = QComboBox()
+        self.deck_cb.addItem("(alle)", None)
+        for d in ydb.list_decks(repo.db_path):
+            self.deck_cb.addItem(d["name"], d["deck_id"])
+        self.deck_cb.addItem("ohne Deck", self.NO_DECK)
+        self.deck_cb.setToolTip("Nur Wünsche zeigen (und exportieren), deren "
+                                "Karte in diesem eigenen Deck steckt")
+        self.deck_cb.currentIndexChanged.connect(lambda _i: self.reload())
+        top.addWidget(self.deck_cb)
+        lay.addLayout(top)
         self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.verticalHeader().setVisible(False)
@@ -626,6 +641,8 @@ class WishlistDialog(QDialog):
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(self.COL_NOTES, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(self.COL_DECKS, QHeaderView.ResizeMode.Interactive)
+        self.table.setColumnWidth(self.COL_DECKS, 170)
         for col in (1, 2, 3):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(col, 80)
@@ -648,8 +665,9 @@ class WishlistDialog(QDialog):
         self.export_btn = QPushButton("Exportieren…")
         self.export_btn.clicked.connect(lambda: _export_list(
             self, "Wunschliste exportieren", "wunschliste.txt",
-            lambda: ydb.export_wishlist_text(self.repo.db_path),
-            lambda: ydb.export_wishlist_csv(self.repo.db_path)))
+            lambda: ydb.export_wishlist_text(self.repo.db_path, **self._filter(),
+                                             scope=self._scope()),
+            lambda: ydb.export_wishlist_csv(self.repo.db_path, **self._filter())))
         close = QPushButton("Schließen")
         close.clicked.connect(self.accept)
         for b in (add_btn, self.remove_btn, self.clean_btn):
@@ -660,8 +678,21 @@ class WishlistDialog(QDialog):
         lay.addLayout(row)
         self.reload()
 
+    def _filter(self) -> dict:
+        """list_wishlist-Parameter der Deck-Auswahl."""
+        data = self.deck_cb.currentData()
+        if data == self.NO_DECK:
+            return {"without_deck": True}
+        return {"deck_id": data}
+
+    def _scope(self) -> str:
+        data = self.deck_cb.currentData()
+        if data is None:
+            return ""
+        return "ohne Deck" if data == self.NO_DECK else f"für {self.deck_cb.currentText()}"
+
     def reload(self, select: int | None = None) -> None:
-        items = ydb.list_wishlist(self.repo.db_path)
+        items = ydb.list_wishlist(self.repo.db_path, **self._filter())
         self.table.blockSignals(True)
         self.table.setRowCount(len(items))
         for r, w in enumerate(items):
@@ -678,6 +709,10 @@ class WishlistDialog(QDialog):
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 cells.append(item)
+            decks = QTableWidgetItem(", ".join(f"{d} {n}x" for d, n in w["decks"]))
+            decks.setFlags(decks.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            decks.setToolTip(decks.text() or "In keinem eigenen Deck")
+            cells.append(decks)
             cells.append(QTableWidgetItem(w["notes"] or ""))
             for col, item in enumerate(cells):
                 self.table.setItem(r, col, item)
@@ -686,11 +721,20 @@ class WishlistDialog(QDialog):
         self.table.blockSignals(False)
         missing = sum(w["missing"] for w in items)
         open_ = sum(1 for w in items if w["missing"])
-        self.summary.setText(
-            f"{len(items)} Karte(n) auf der Wunschliste · {open_} offen · "
-            f"{missing} Kopie(n) fehlen" if items else
-            "Die Wunschliste ist leer. Karten kommen über „+ Karte…“, den "
-            "☆-Knopf im Suche-Tab oder „Fehlende Karten…“ eines Sets hinzu.")
+        scope = self._scope()
+        if items:
+            self.summary.setText(
+                f"{len(items)} Karte(n) auf der Wunschliste"
+                + (f" ({scope})" if scope else "")
+                + f" · {open_} offen · {missing} Kopie(n) fehlen")
+        elif scope:
+            self.summary.setText(f"Keine Wünsche {scope}.")
+        else:
+            self.summary.setText(
+                "Die Wunschliste ist leer. Karten kommen über „+ Karte…“, den "
+                "☆-Knopf im Suche-Tab, „Fehlende Karten…“ eines Sets oder "
+                "„Werkzeuge ▾ → Fehlende Karten auf die Wunschliste“ im "
+                "Deck-Tab hinzu.")
         self.remove_btn.setEnabled(bool(items))
         self.clean_btn.setEnabled(len(items) > open_)
         self.export_btn.setEnabled(bool(items))
@@ -925,7 +969,9 @@ class CollectionView(QWidget):
             ("Überschuss / Tausch…", self.open_surplus,
              "Karten, von denen du mehr hast, als Decks und Wunschliste brauchen"),
         ])
-        self.remove_btn = QPushButton("Ausgewählte Karte entfernen")
+        self.remove_btn = QPushButton("Karte entfernen")
+        self.remove_btn.setToolTip("Markierte Karte mit allen Drucken aus der "
+                                   "Sammlung entfernen (Entf)")
         self.remove_btn.clicked.connect(self._remove_selected)
         toolbar.addWidget(self.summary, stretch=1)
         toolbar.addWidget(self.reset_btn)
@@ -984,6 +1030,23 @@ class CollectionView(QWidget):
         )
         self.filter_untranslated.toggled.connect(self._apply_filters)
         filters.addWidget(self.filter_untranslated)
+        # Verwendung: ohne eigenes Label (Mindestbreite), der erste Eintrag
+        # beschriftet die Auswahl.
+        self.filter_use = QComboBox()
+        self.filter_use.addItem("Verwendung: alle", None)
+        for key, label in ydb.COLLECTION_USAGE:
+            self.filter_use.addItem(label, key)
+        self.filter_use.setToolTip(
+            "„frei verfügbar“: mehr Kopien, als deine eigenen Decks binden · "
+            "„in eigenen Decks“: steckt in mindestens einem eigenen Deck · "
+            "„auf der Wunschliste“: mit ★ markiert")
+        self.filter_use.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.filter_use.setMinimumContentsLength(10)
+        self.filter_use.currentIndexChanged.connect(self._apply_filters)
+        # In der oberen Zeile (die Zusammenfassung bricht dort um); in der
+        # Filterzeile wuerde sie die Mindestbreite des Fensters erhoehen.
+        toolbar.insertWidget(1, self.filter_use)
 
         self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
@@ -1128,6 +1191,7 @@ class CollectionView(QWidget):
             archetype=self.filter_arch.currentData(),
             untranslated_only=self.filter_untranslated.isChecked(),
             in_text=self.filter_in_text.isChecked(),
+            usage=self.filter_use.currentData(),
         )
         # Auswahl + Scrollposition ueber den Neuaufbau retten (z.B. nach
         # einer DE-Uebersetzung im Detail-Pop-up).
@@ -1326,18 +1390,21 @@ class CollectionView(QWidget):
             or self.filter_attr.currentData()
             or self.filter_arch.currentData()
             or self.filter_untranslated.isChecked()
+            or self.filter_use.currentData()
         )
 
     def reset_filters(self) -> None:
         """Alle Filter leeren -- Signale geblockt, danach genau ein Neuaufbau."""
         widgets = (self.filter_text, self.filter_cat, self.filter_attr,
-                   self.filter_arch, self.filter_untranslated, self.filter_in_text)
+                   self.filter_arch, self.filter_untranslated, self.filter_in_text,
+                   self.filter_use)
         for w in widgets:
             w.blockSignals(True)
         try:
             self._filter_timer.stop()
             self.filter_text.clear()
-            for cb in (self.filter_cat, self.filter_attr, self.filter_arch):
+            for cb in (self.filter_cat, self.filter_attr, self.filter_arch,
+                       self.filter_use):
                 cb.setCurrentIndex(0)
             self.filter_untranslated.setChecked(False)
             self.filter_in_text.setChecked(False)
@@ -1409,6 +1476,7 @@ class CollectionView(QWidget):
             archetype=self.filter_arch.currentData(),
             untranslated_only=self.filter_untranslated.isChecked(),
             in_text=self.filter_in_text.isChecked(),
+            usage=self.filter_use.currentData(),
         )
         try:
             if ext == ".md":
