@@ -20,9 +20,10 @@ from PySide6.QtWidgets import (
 import yugioh_db as ydb
 
 from .carddetail import CardSearchDialog
+from .images import CardStrip
 from .widgets import EmptyHintList, StepList, section_label
 from .labels import PIECE_ROLE_DATA, ROLE_DE
-from .notation import NOTATION_MD
+from .notation import NOTATION_MD, step_card_order
 from .repository import CardRepository
 
 
@@ -53,19 +54,36 @@ class ComboPlaybackDialog(QDialog):
     """Spielt die Schritte einer Kombo Schritt fuer Schritt durch (Review/
     Lernen): der aktuelle Schritt ist hervorgehoben (Gold, fett), erledigte
     normal, kommende abgeblendet. Reine Anzeige; Pfeiltasten oder Buttons
-    navigieren."""
+    navigieren. Mit 'pieces' (Bausteine als (card_id, Name de, Name en))
+    zeigt eine Bildleiste die Karten, die im aktuellen Schritt genannt
+    werden -- in der Reihenfolge des Texts."""
 
-    def __init__(self, steps: list[str], title: str, parent=None):
+    def __init__(self, steps: list[str], title: str, parent=None,
+                 pieces: list[tuple[int, str, str]] | None = None):
         super().__init__(parent)
         self.setWindowTitle(f"Durchspielen — {title}")
-        self.resize(560, 480)
         self._steps = steps
         self._idx = 0
+        self._pieces = [(cid, [de, en]) for cid, de, en in (pieces or [])]
+        self._names = {cid: de or en for cid, de, en in (pieces or [])}
+        self.resize(620, 640 if self._pieces else 480)
 
         layout = QVBoxLayout(self)
         self.list = StepList()
         self.list.set_steps(steps)
         layout.addWidget(self.list, stretch=1)
+
+        self.strip = CardStrip()
+        self.strip_hint = QLabel("")
+        self.strip_hint.setObjectName("HintLabel")
+        if self._pieces:
+            layout.addWidget(section_label("Karten in diesem Schritt",
+                                           "Doppelklick: Details"))
+            layout.addWidget(self.strip)
+            layout.addWidget(self.strip_hint)
+        else:
+            self.strip.hide()
+            self.strip_hint.hide()
 
         nav = QHBoxLayout()
         self.prev_btn = QPushButton("◀ Zurück")
@@ -100,6 +118,11 @@ class ComboPlaybackDialog(QDialog):
 
     def _render(self) -> None:
         self.list.set_current(self._idx)
+        if self._pieces:
+            ids = step_card_order(self._steps[self._idx], self._pieces)
+            self.strip.set_cards([(cid, self._names[cid]) for cid in ids])
+            self.strip_hint.setText(
+                "" if ids else "Kein Baustein dieser Kombo im Schritt erkannt.")
         self.pos_label.setText(f"Schritt {self._idx + 1}/{len(self._steps)}")
         self.prev_btn.setEnabled(self._idx > 0)
         self.next_btn.setEnabled(self._idx < len(self._steps) - 1)
@@ -814,7 +837,11 @@ class ComboView(QWidget):
             )
             return
         title = self.name_edit.text().strip() or "Kombo"
-        ComboPlaybackDialog(steps, title, self).exec()
+        pieces = []
+        if self.combo_id is not None:
+            pieces = [(p["card_id"], p["name"], p["name_en"])
+                      for p in ydb.combo_cards(self.repo.db_path, self.combo_id)]
+        ComboPlaybackDialog(steps, title, self, pieces=pieces).exec()
 
     def _practice_on_board(self) -> None:
         if self.combo_id is None or self.play_combo_callback is None:

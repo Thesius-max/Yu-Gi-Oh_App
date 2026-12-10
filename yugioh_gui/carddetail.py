@@ -15,7 +15,8 @@ import html
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog,
+    QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
     QTextBrowser, QTextEdit, QVBoxLayout, QWidget
 )
@@ -445,7 +446,9 @@ class PrintPicker(QWidget):
         self.rarity_cb.clear()
         self.rarity_cb.addItem("—", None)
         code = self.set_cb.currentData()
-        if self.with_rarity and self._card_id is not None and code:
+        # Auch ohne sichtbare Auswahl (DetailPanel) gefuellt: rarity_choices()
+        # liefert dort die Optionen fuer die Rueckfrage beim Hinzufuegen.
+        if self._card_id is not None and code:
             for rarity in ydb.card_set_rarities(self.repo.db_path, self._card_id, code):
                 self.rarity_cb.addItem(ydb.rarity_short(rarity), rarity)
                 self.rarity_cb.setItemData(self.rarity_cb.count() - 1, rarity,
@@ -457,6 +460,10 @@ class PrintPicker(QWidget):
         self.rarity_cb.setCurrentIndex(max(idx, 0))
         self.rarity_cb.setEnabled(self.rarity_cb.count() > 1)
         self.rarity_cb.blockSignals(False)
+
+    def rarity_choices(self) -> list[str]:
+        """Seltenheiten des gewaehlten Sets (leer ohne Set)."""
+        return [self.rarity_cb.itemData(i) for i in range(1, self.rarity_cb.count())]
 
     def values(self) -> tuple[str | None, str | None, str | None]:
         """(Set-Code oder None, Sprache, Seltenheit oder None)."""
@@ -641,11 +648,33 @@ class DetailPanel(_CardHelpMixin, CardImageView, QWidget):
         if self.current_id is None:
             return
         code, lang, rarity = self.picker.values()
+        choices = self.picker.rarity_choices()
+        if len(choices) > 1:
+            # Die Detailspalte hat keinen Platz fuer eine dritte Auswahl
+            # (Mindestbreite) -- darum fragen, sobald das Set mehrere hat.
+            rarity = self._ask_rarity(code, choices)
+            if rarity is False:
+                return
         ydb.add_to_collection(
             self.repo.db_path, self.current_id, self.qty.value(),
             set_code=code, language=lang, rarity=rarity,
         )
         self._update_owned(self.current_id)
+
+    _NO_RARITY = "keine Angabe"
+
+    def _ask_rarity(self, code: str, choices: list[str]):
+        """Seltenheit fuer den Druck 'code' erfragen: Name oder None
+        (keine Angabe); False = abgebrochen."""
+        labels = [f"{r} ({ydb.rarity_short(r)})" if ydb.rarity_short(r) != r else r
+                  for r in choices]
+        text, ok = QInputDialog.getItem(
+            self, "Seltenheit",
+            f"{code} gibt es in mehreren Seltenheiten — welche hast du?",
+            labels + [self._NO_RARITY], 0, False)
+        if not ok:
+            return False
+        return choices[labels.index(text)] if text in labels else None
 
 
 class CardDetailDialog(_CardHelpMixin, CardImageView, QDialog):

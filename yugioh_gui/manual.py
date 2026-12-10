@@ -153,8 +153,10 @@ Aufruf einmal lokal zwischengespeichert.
   vorbelegt): Die Kartendaten kennen nur englische Set-Codes — bei Deutsch
   wird der Code passend umgeschrieben (`RA01-EN008` → `RA01-DE008`, alte
   Codes `PSV-E088` → `PSV-G088`). Wie viele Kopien du schon hast, steht im
-  Titel der Box. Die **Seltenheit** eines Drucks trägst du im Sammlung-Tab
-  über „Drucke“ nach.
+  Titel der Box. Die **Seltenheit** übernimmt die App, wenn es die Karte im
+  gewählten Set nur in einer gibt; bei mehreren fragt sie beim Hinzufügen
+  nach („keine Angabe“ ist möglich, Abbrechen fügt nichts hinzu). Ändern
+  kannst du sie später im Sammlung-Tab über „Drucke“.
 - **Wortlaut ?** — zerlegt den Kartentext nach dem genormten Wortlaut:
   Bedingung, Kosten, Ziel, Auflösung und Einschränkungen farbig markiert,
   dazu die Effektart (Zünd-, Auslöse-, Schnell-, Dauereffekt …), die Art des
@@ -661,7 +663,10 @@ Eine beratende **Prüfung** warnt unter dem Editor, wenn ein Schritt von der
 Notation abweicht — sie **blockiert nie**.
 
 **Durchspielen…** zeigt die Schritte einzeln: der aktuelle Schritt gold,
-erledigte normal, kommende abgeblendet (Pfeiltasten oder Buttons).
+erledigte normal, kommende abgeblendet (Pfeiltasten oder Buttons). Darunter
+stehen die **Bilder der Karten**, die der aktuelle Schritt nennt — erkannt
+werden die Bausteine der Kombo an ihrem deutschen oder englischen Namen, in
+der Reihenfolge des Schritts. Doppelklick auf ein Bild zeigt die Details.
 **Im Spielfeld üben** wechselt ins Spielfeld (mit dem Heimat-Deck der Kombo)
 und startet den **Kombo-Begleiter**: Bausteine in die Starthand, Schritte
 neben dem Brett.

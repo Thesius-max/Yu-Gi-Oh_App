@@ -42,6 +42,7 @@ from .images import (
     IMAGE_URL, card_back_pixmap, image_pool, lookup_card_pixmap,
     placeholder_pixmap, scale_pixmap,
 )
+from .notation import step_card_ids
 from .playtest_dialogs import (
     _ComboPickDialog, _ComboStartDialog, _MaterialDialog, _PileDialog,
     _RecordSaveDialog, _StatDialog, _TokenDialog, _TopDeckDialog,
@@ -75,24 +76,6 @@ _ARROW_DIRS = {
     "Top-Left": (-1, -1), "Top-Right": (1, -1),
     "Bottom-Left": (-1, 1), "Bottom-Right": (1, 1),
 }
-
-
-def step_card_ids(step: str, pieces: list[tuple[int, list[str]]]) -> set[int]:
-    """Karten (card_ids) eines Kombo-Schritts: Bausteine, deren deutscher
-    oder englischer Name im Schritttext steht (casefold). Laengere Namen
-    zuerst, ihr Fundstueck wird ausgeblendet -- 'Branded Fusion' zaehlt dann
-    nicht auch noch als 'Fusion'. Kurznamen erkennt das bewusst nicht."""
-    text = step.casefold()
-    names = sorted(
-        ((name.casefold(), cid) for cid, ns in pieces for name in ns if name),
-        key=lambda x: -len(x[0]),
-    )
-    found: set[int] = set()
-    for name, cid in names:
-        if name in text:
-            found.add(cid)
-            text = text.replace(name, "\0")
-    return found
 
 
 class _BoardCard(QLabel):

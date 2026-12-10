@@ -16,7 +16,7 @@ from PySide6.QtGui import (
     QBrush, QColor, QGuiApplication, QImage, QPainter, QPen, QPixmap,
     QPixmapCache,
 )
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 import yugioh_db as ydb
 
@@ -275,3 +275,83 @@ def placeholder_pixmap(name: str, w: int, h: int) -> QPixmap:
     )
     p.end()
     return pm
+
+
+class _StripCard(QLabel):
+    """Ein Bild der CardStrip; Doppelklick oeffnet die Kartendetails."""
+
+    def __init__(self, card_id: int, parent=None):
+        super().__init__(parent)
+        self.card_id = card_id
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        from . import navigation  # Blatt; lokal, damit images schlank bleibt
+        navigation.open_card(self.card_id)
+
+
+class CardStrip(QWidget):
+    """Reihe kleiner Kartenbilder (z. B. die Karten des aktuellen
+    Kombo-Schritts). Bilder kommen aus demselben Cache wie ueberall
+    (lookup_card_pixmap); fehlende laedt der ImageLoader nach -- bis dahin
+    steht der Name im Platzhalter. Doppelklick zeigt die Kartendetails."""
+
+    THUMB_W, THUMB_H = 96, 140
+    _CACHE_PREFIX = "strip"
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._row = QHBoxLayout(self)
+        self._row.setContentsMargins(0, 0, 0, 0)
+        self._row.setSpacing(6)
+        self._row.addStretch()
+        self.setFixedHeight(self.THUMB_H)
+        self._labels: dict[int, _StripCard] = {}
+        self._loading: set[int] = set()
+        self._signals = ImageSignals()
+        self._signals.loaded.connect(self._on_loaded)
+        self._signals.failed.connect(self._loading.discard)
+
+    def card_ids(self) -> list[int]:
+        return list(self._labels)
+
+    def set_cards(self, cards: list[tuple[int, str]]) -> None:
+        """Karten (card_id, Name) in dieser Reihenfolge zeigen."""
+        for label in self._labels.values():
+            self._row.removeWidget(label)
+            label.deleteLater()
+        self._labels = {}
+        for card_id, name in cards:
+            if card_id in self._labels:
+                continue
+            label = _StripCard(card_id, self)
+            label.setFixedSize(self.THUMB_W, self.THUMB_H)
+            label.setToolTip(f"{name}\n(Doppelklick: Details)")
+            pix = lookup_card_pixmap(card_id, self.THUMB_W, self.THUMB_H,
+                                     self._CACHE_PREFIX)
+            if pix is not None:
+                label.setPixmap(pix)
+            else:
+                label.setObjectName("CardImage")  # Rahmen + gedaempfter Text
+                label.setWordWrap(True)
+                label.setText(name)
+                self._fetch(card_id)
+            self._row.insertWidget(self._row.count() - 1, label)
+            self._labels[card_id] = label
+
+    def _fetch(self, card_id: int) -> None:
+        if card_id in self._loading:
+            return
+        self._loading.add(card_id)
+        image_pool().start(
+            ImageLoader(card_id, IMAGE_URL.format(card_id), self._signals))
+
+    def _on_loaded(self, card_id: int, img: QImage) -> None:
+        self._loading.discard(card_id)
+        pix = scale_pixmap(QPixmap.fromImage(img), self.THUMB_W, self.THUMB_H)
+        QPixmapCache.insert(f"{self._CACHE_PREFIX}:{card_id}", pix)
+        label = self._labels.get(card_id)
+        if label is not None:
+            label.setText("")
+            label.setPixmap(pix)

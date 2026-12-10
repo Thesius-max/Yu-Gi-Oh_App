@@ -1,8 +1,36 @@
 """Kombo-Notation als eingebettete Kurzreferenz (Blatt-Modul).
 
 Geteilt von Kombos-Tab (Notation-Dialog) und Handbuch -- eigenes Modul,
-damit keine View eine andere importiert.
+damit keine View eine andere importiert. Dazu die Karten-Erkennung in
+Schritten (step_card_order/step_card_ids) fuer Spielfeld-Begleiter und
+Durchspielen-Dialog.
 """
+
+def step_card_order(step: str, pieces: list[tuple[int, list[str]]]) -> list[int]:
+    """Karten (card_ids) eines Kombo-Schritts in der Reihenfolge ihres
+    ersten Auftretens im Text: Bausteine, deren deutscher oder englischer
+    Name im Schritt steht (casefold). Laengere Namen zuerst, ihr Fundstueck
+    wird ausgeblendet -- 'Branded Fusion' zaehlt dann nicht auch noch als
+    'Fusion'. Kurznamen erkennt das bewusst nicht."""
+    text = step.casefold()
+    names = sorted(
+        ((name.casefold(), cid) for cid, ns in pieces for name in ns if name),
+        key=lambda x: -len(x[0]),
+    )
+    first: dict[int, int] = {}
+    for name, cid in names:
+        pos = text.find(name)
+        if pos < 0:
+            continue
+        first[cid] = min(pos, first.get(cid, pos))
+        text = text.replace(name, "\0" * len(name))   # Positionen bleiben stabil
+    return sorted(first, key=first.get)
+
+
+def step_card_ids(step: str, pieces: list[tuple[int, list[str]]]) -> set[int]:
+    """Wie step_card_order, nur als Menge (Markierung im Spielfeld)."""
+    return set(step_card_order(step, pieces))
+
 
 # In-App-Kurzreferenz der Kombo-Notation (Langform: KOMBO-NOTATION.md).
 # Eingebettet statt aus der Datei gelesen, damit sie auch im gepackten

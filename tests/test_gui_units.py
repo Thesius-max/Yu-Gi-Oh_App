@@ -409,6 +409,31 @@ class DialogTests(QtTestCase):
         dlg = self.track(ComboPlaybackDialog(["NS A"], "K"))
         self.assertFalse(dlg.prev_btn.isEnabled() or dlg.next_btn.isEnabled())
 
+
+    def test_playback_shows_cards_of_current_step(self):
+        a, b = self.main_ids(2)
+        name = lambda cid: self.query(
+            "SELECT COALESCE(name_de, name) AS n, name FROM cards WHERE id = ?", (cid,))[0]
+        na, nb = name(a), name(b)
+        steps = [f"NS {na['n']} -> Add {nb['name']}", "SS Kurzname", f"Eff {nb['n']}"]
+        dlg = self.track(ComboPlaybackDialog(
+            steps, "K", pieces=[(a, na["n"], na["name"]), (b, nb["n"], nb["name"])]))
+        self.assertEqual(dlg.strip.card_ids(), [a, b])
+        self.assertEqual(dlg.strip_hint.text(), "")
+        dlg._next()
+        self.assertEqual(dlg.strip.card_ids(), [])
+        self.assertIn("Kein Baustein", dlg.strip_hint.text())
+        dlg._next()
+        self.assertEqual(dlg.strip.card_ids(), [b])
+        opened = []
+        from yugioh_gui import navigation
+        navigation.set_card_opener(opened.append)
+        self.addCleanup(navigation.set_card_opener, None)
+        dlg.strip._labels[b].mouseDoubleClickEvent(None)
+        self.assertEqual(opened, [b])
+        plain = self.track(ComboPlaybackDialog(["NS A"], "K"))     # ohne Bausteine
+        self.assertTrue(plain.strip.isHidden())
+
     def test_busy_dialog_cannot_be_dismissed_while_locked(self):
         dlg = self.track(_BusyDialog("Lade …"))
         dlg.show()
@@ -870,6 +895,9 @@ class ThemeAndManualTests(QtTestCase):
         self.assertEqual(step_card_ids("Fusion: A + B", pieces), {2})
         self.assertEqual(step_card_ids("NS Aluber -> Add Gebrandmarkte Fusion", pieces), {1, 3})
         self.assertEqual(step_card_ids("SS Kurzname", pieces), set())
+        from yugioh_gui.notation import step_card_order
+        self.assertEqual(step_card_order("Add Gebrandmarkte Fusion -> NS Aluber", pieces), [1, 3])
+        self.assertEqual(step_card_order("NS Aluber -> Add Branded Fusion", pieces), [3, 1])
         label = section_label("Kombo")
         set_section_text(label, "Kombo: <X>", "Züge machst du selbst")
         self.assertIn("Kombo: &lt;X&gt;", label.text())
@@ -1072,6 +1100,7 @@ class CollectionPrintAndLinkTests(QtTestCase):
         self.assertEqual(panel.set_cb.currentData(), "RA01-EN008")   # Auswahl bleibt
         before = repo.owned_count(self.ASH)
         panel.qty.setValue(2)
+        self.ui.items.append(("keine Angabe", True))   # RA01: mehrere Seltenheiten
         panel._add_to_collection()
         self.assertEqual(self.scalar(
             "SELECT quantity FROM collection WHERE card_id = ? AND set_code = 'RA01-EN008' "
@@ -1079,6 +1108,38 @@ class CollectionPrintAndLinkTests(QtTestCase):
         self.assertIn(f"im Bestand: {before + 2}", panel.coll_box.title())
         panel.show_card(repo.get_card(self.main_ids(1)[0]))         # neue Karte
         self.assertEqual(panel.set_cb.currentIndex(), 0)
+
+    def test_add_asks_for_rarity_when_set_has_several(self):
+        repo = CardRepository(self.db)
+        panel = self.track(carddetail.DetailPanel(repo))
+        code, rarities = next(
+            (c, r) for c, r in (
+                (row[0], ydb.card_set_rarities(self.db, self.ASH, row[0]))
+                for row in self.query(
+                    "SELECT DISTINCT set_code FROM card_sets WHERE card_id = ?", (self.ASH,)))
+            if len(r) > 1)
+        panel.show_card(repo.get_card(self.ASH))
+        panel.lang_cb.setCurrentIndex(panel.lang_cb.findData("EN"))
+        panel.set_cb.setCurrentIndex(panel.set_cb.findData(code))
+        self.assertTrue(panel.picker.rarity_cb.isHidden())          # Mindestbreite
+        self.assertEqual(panel.picker.rarity_choices(), rarities)
+        count = lambda: self.scalar(
+            "SELECT COALESCE(SUM(quantity), 0) FROM collection WHERE card_id = ? "
+            "AND set_code = ?", (self.ASH, code))
+        before = count()
+        panel._add_to_collection()                                   # Abbruch
+        self.assertEqual(count(), before)
+        label = f"{rarities[1]} ({ydb.rarity_short(rarities[1])})"             if ydb.rarity_short(rarities[1]) != rarities[1] else rarities[1]
+        self.ui.items.append((label, True))
+        panel._add_to_collection()
+        self.assertEqual(self.scalar(
+            "SELECT rarity FROM collection WHERE card_id = ? AND set_code = ? "
+            "ORDER BY entry_id DESC LIMIT 1", (self.ASH, code)), rarities[1])
+        self.ui.items.append(("keine Angabe", True))
+        panel._add_to_collection()
+        self.assertEqual(self.scalar(
+            "SELECT COUNT(*) FROM collection WHERE card_id = ? AND set_code = ? "
+            "AND rarity IS NULL", (self.ASH, code)), 1)
 
     def test_doc_links_open_cards_and_chapters(self):
         from PySide6.QtCore import QUrl

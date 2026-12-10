@@ -352,8 +352,8 @@ class UiStubs:
 
     - messages: protokollierte (art, titel, text) aller Meldungen
     - question: Antwort auf QMessageBox.question (Standard: Yes)
-    - texts/ints/save_paths/open_paths: Antwort-Warteschlangen fuer
-      QInputDialog.getText/getInt bzw. QFileDialog; leer = Abbruch
+    - texts/ints/items/save_paths/open_paths: Antwort-Warteschlangen fuer
+      QInputDialog.getText/getInt/getItem bzw. QFileDialog; leer = Abbruch
     - dialogs: {Klassenname: handler(dlg) -> DialogCode} fuer QDialog.exec
       eigener Dialoge; unbekannte Dialoge landen in 'unexpected' und
       gelten als abgebrochen (nie blockieren)."""
@@ -363,6 +363,7 @@ class UiStubs:
         self.question = QMessageBox.StandardButton.Yes
         self.texts: list[tuple[str, bool]] = []
         self.ints: list[tuple[int, bool]] = []
+        self.items: list[tuple[str, bool]] = []
         self.save_paths: list[tuple[str, str]] = []
         self.open_paths: list[tuple[str, str]] = []
         self.dialogs: dict = {}
@@ -424,6 +425,7 @@ class UiStubs:
             (QMessageBox, "exec", self._box_exec()),
             (QInputDialog, "getText", self._queue(self.texts, ("", False))),
             (QInputDialog, "getInt", self._queue(self.ints, (0, False))),
+            (QInputDialog, "getItem", self._queue(self.items, ("", False))),
             (QFileDialog, "getSaveFileName", self._queue(self.save_paths, ("", ""))),
             (QFileDialog, "getOpenFileName", self._queue(self.open_paths, ("", ""))),
             (QDialog, "exec", self._dialog_exec()),
