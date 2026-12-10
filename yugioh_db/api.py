@@ -2,8 +2,8 @@
 
 YGOPRODeck-Requests (Kartenliste englisch + deutsch, DB-Version), das
 einmalige lokale Ablegen von Kartenbildern (kein Hotlinking!) und der
-Aufbau/Refresh der Datenbank (build_database, needs_update). Importiert
-nur .schema (Basis-Schicht).
+Aufbau/Refresh der Datenbank (build_database, needs_update) und der
+TCG-Banliste (refresh_banlist). Importiert nur .schema und .banlist.
 """
 
 from __future__ import annotations
@@ -17,11 +17,15 @@ import urllib.request
 from pathlib import Path
 from typing import Iterable, Optional
 
+from .banlist import (
+    BANLIST_FORMAT, _store_banlist, banlist_from_cards, check_banlist_plausible,
+)
 from .schema import DEFAULT_DB, IMAGE_DIR, SCHEMA, VIEWS, _conn, _migrate, local_db_version
 
 API_BASE = "https://db.ygoprodeck.com/api/v7"
 CARDINFO_URL = f"{API_BASE}/cardinfo.php"
 DBVER_URL = f"{API_BASE}/checkDBVer.php"
+BANLIST_URL = f"{CARDINFO_URL}?banlist={{fmt}}"
 
 
 def _http_get_json(url: str, timeout: int = 60) -> dict:
@@ -41,6 +45,28 @@ def fetch_all_cards_de() -> dict[int, dict]:
     Nicht alle Karten haben eine Uebersetzung -- fehlende bleiben einfach leer."""
     payload = _http_get_json(CARDINFO_URL + "?language=de", timeout=120)
     return {c["id"]: c for c in payload.get("data", [])}
+
+
+def fetch_banlist(fmt: str = BANLIST_FORMAT) -> dict[int, str]:
+    """Nur die Karten einer Banliste (~250 Karten, ~0,5 MB statt der ganzen
+    Kartendaten): {card_id: 'Forbidden'|'Limited'|'Semi-Limited'}."""
+    payload = _http_get_json(BANLIST_URL.format(fmt=fmt), timeout=60)
+    return banlist_from_cards(payload.get("data", []), fmt)
+
+
+def refresh_banlist(db_path: str = DEFAULT_DB,
+                    banlist: Optional[dict[int, str]] = None) -> dict[str, list]:
+    """TCG-Banliste neu laden und ersetzen (eine Transaktion). Eine leere
+    oder unplausibel kleine Antwort bricht ab, die alte Liste bleibt.
+    Rueckgabe: Aenderungen wie banlist._store_banlist."""
+    if banlist is None:
+        banlist = fetch_banlist(BANLIST_FORMAT)
+    check_banlist_plausible(banlist)
+    with _conn(db_path) as conn:
+        conn.executescript(SCHEMA)
+        changes = _store_banlist(conn, banlist, BANLIST_FORMAT)
+        conn.commit()
+    return changes
 
 
 def fetch_db_version() -> Optional[str]:
@@ -205,6 +231,16 @@ def build_database(
                         s.get("set_rarity"),
                     ),
                 )
+
+        # TCG-Banliste steckt in denselben Kartendaten (banlist_info). Nur
+        # uebernehmen, wenn sie plausibel ist -- sonst bleibt die alte.
+        banlist = banlist_from_cards(cards, BANLIST_FORMAT)
+        try:
+            check_banlist_plausible(banlist)
+        except RuntimeError:
+            pass
+        else:
+            _store_banlist(conn, banlist, BANLIST_FORMAT)
 
         # Eigene Uebersetzungen wieder anwenden -- der UPSERT oben hat
         # name_de/desc_de mit den API-Werten ueberschrieben.

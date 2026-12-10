@@ -94,6 +94,15 @@ CREATE TABLE IF NOT EXISTS card_sets (
 );
 CREATE INDEX IF NOT EXISTS idx_card_sets_card ON card_sets(card_id);
 
+-- Banliste je Format (Referenzdaten, vorerst nur 'tcg'): Forbidden /
+-- Limited / Semi-Limited; Karten ohne Eintrag sind unbeschraenkt.
+CREATE TABLE IF NOT EXISTS card_banlist (
+    card_id INTEGER NOT NULL REFERENCES cards(id),
+    format  TEXT NOT NULL,
+    status  TEXT NOT NULL,
+    PRIMARY KEY (card_id, format)
+);
+
 -- Volltextsuche ueber Name + Kartentext (deutsch + englisch).
 CREATE VIRTUAL TABLE IF NOT EXISTS cards_fts USING fts5(
     name, description, name_de, desc_de, content='cards', content_rowid='id'

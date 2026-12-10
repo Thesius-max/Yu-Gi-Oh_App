@@ -70,6 +70,7 @@ class ZonePanel(QGroupBox):
         self.owner = owner
         self._shortages: dict[int, int] = {}
         self._wishes: dict[int, int] = {}
+        self._bans: dict[int, str] = {}
 
         v = QVBoxLayout(self)
         self.list = EmptyHintList(_ZONE_HINTS[zone])
@@ -109,7 +110,8 @@ class ZonePanel(QGroupBox):
             self.owner.open_card_detail(card_id)
 
     def populate(self, rows, shortages: dict[int, int] | None = None,
-                 wishes: dict[int, int] | None = None) -> int:
+                 wishes: dict[int, int] | None = None,
+                 bans: dict[int, str] | None = None) -> int:
         # Auswahl ueber den Neuaufbau retten -- sonst muss man die Karte nach
         # jedem +1/-1 neu anklicken.
         keep = self.selected_card_id()
@@ -118,6 +120,7 @@ class ZonePanel(QGroupBox):
         self.list.clear()
         self._shortages = shortages or {}
         self._wishes = wishes or {}
+        self._bans = bans or {}
         total = sum(r["quantity"] for r in rows)
         # Nur das Main-Deck nach Monster/Zauber/Falle gruppieren; Extra ist
         # ohnehin reines Extra-Monster, Side bleibt eine einfache Liste.
@@ -147,6 +150,9 @@ class ZonePanel(QGroupBox):
 
     def _add_card_item(self, r) -> None:
         text = f"{r['quantity']}x  {r['name']}"
+        ban = self._bans.get(r["card_id"])
+        if ban:
+            text += f"  {ydb.BAN_MARK[ban]}"
         if self._wishes.get(r["card_id"]):
             text += "  ★"
         # Fehlbestand gilt je Karte ueber alle Zonen dieses Decks zusammen.
@@ -155,11 +161,15 @@ class ZonePanel(QGroupBox):
             text += f"   ⚠ fehlt {missing}"
         item = QListWidgetItem(text)
         item.setData(Qt.ItemDataRole.UserRole, r["card_id"])
+        tips = []
+        if ban:
+            tips.append(f"TCG-Banliste: {ydb.ban_label(ban)}")
         if missing:
-            item.setToolTip(
+            tips.append(
                 f"Bestand deckt dieses Deck nicht: {missing} Kopie(n) fehlen "
-                "(Kopien in anderen Decks zählen als gebunden)."
-            )
+                "(Kopien in anderen Decks zählen als gebunden).")
+        if tips:
+            item.setToolTip("\n".join(tips))
         self.list.addItem(item)
 
     def _add_group_header(self, label: str, count: int) -> None:
@@ -525,10 +535,11 @@ class DeckView(QWidget):
         self.refresh()  # Korpus speist Vorschlaege und Vergleich
 
     def _open_shopping_list(self) -> None:
-        """Fehlende Karten ueber alle eigenen Decks (Bestand vs. Bedarf)."""
+        """Einkaufsliste, vorgewaehlt auf das aktuelle Deck (in der Liste auf
+        „alle + Wunschliste“ umschaltbar)."""
         if not self.repo.exists():
             return
-        dlg = ShoppingListDialog(self.repo, self)
+        dlg = ShoppingListDialog(self.repo, self, deck_id=self.deck_id)
         dlg.exec()
         dlg.deleteLater()
         if dlg.bought:
@@ -696,9 +707,10 @@ class DeckView(QWidget):
             a["card_id"]: a["missing"] for a in availability if a["missing"]
         }
         wishes = ydb.wishlist_card_ids(self.repo.db_path)
+        bans = ydb.banlist_status(self.repo.db_path)
         for zone, panel in self.panels.items():
             rows = ydb.deck_cards(self.repo.db_path, self.deck_id, zone)
-            total = panel.populate(rows, shortages, wishes)
+            total = panel.populate(rows, shortages, wishes, bans)
             panel.setTitle(f"{ZONE_LABELS[zone]}  ({total})")
             if zone == "side":
                 self._fit_side_zone(total)

@@ -168,6 +168,9 @@ def api_payload_from_db(
             "set_name": r["set_name"], "set_code": r["set_code"],
             "set_rarity": r["rarity"],
         })
+    has_bans = query(db, "SELECT 1 FROM sqlite_master WHERE name = 'card_banlist'")
+    bans = {r["card_id"]: r["status"] for r in query(
+        db, "SELECT card_id, status FROM card_banlist WHERE format = 'tcg'")} if has_bans else {}
     cards, de = [], {}
     for r in query(db, "SELECT * FROM cards"):
         cards.append({
@@ -181,6 +184,8 @@ def api_payload_from_db(
                            if r["link_markers"] else None,
             "typeline": r["typeline"].split(",") if r["typeline"] else None,
         })
+        if r["id"] in bans:
+            cards[-1]["banlist_info"] = {"ban_tcg": bans[r["id"]]}
         name_de, desc_de = r["name_de"], r["desc_de"]
         if de_override is not None:
             name_de, desc_de = de_override(r["id"], name_de, desc_de)
@@ -228,6 +233,14 @@ class DevDbTestCase(unittest.TestCase):
     def n_refs(self) -> int:
         """Anzahl der Referenz-Decks (Korpus) in der Kopie."""
         return len(ydb.list_reference_decks(self.db))
+
+    def set_banlist(self, statuses: dict[int, str]) -> None:
+        """TCG-Banliste der Kopie setzen: echte Karten, Status vom Test
+        gewaehlt (die Dev-DB hat keine Banliste; kein Netz)."""
+        from yugioh_db.banlist import _store_banlist
+        with ydb._conn(self.db) as conn:
+            _store_banlist(conn, statuses)
+            conn.commit()
 
     def set_meta(self, key: str, value: str) -> None:
         """meta-Eintrag in der Kopie setzen (z.B. einen definierten

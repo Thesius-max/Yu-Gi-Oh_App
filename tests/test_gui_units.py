@@ -203,6 +203,20 @@ class RepositoryTests(QtTestCase):
         plain = self.repo.query(text=str(a), limit=5)
         self.assertEqual([r["wish"] for r in plain if r["id"] == a], [2])
 
+    def test_banlist_filter_and_column(self):
+        from yugioh_gui.search import result_text
+        a, b, c = self.main_ids(3)
+        self.assertEqual(self.repo.query(banlist="any"), [])
+        self.set_banlist({a: "Forbidden", b: "Limited", c: "Semi-Limited"})
+        self.assertEqual({r["id"] for r in self.repo.query(banlist="any", limit=50)}, {a, b, c})
+        self.assertEqual([r["id"] for r in self.repo.query(banlist="Limited")], [b])
+        [row] = self.repo.query(text=str(a), limit=5)
+        self.assertEqual(row["ban"], "Forbidden")
+        self.assertIn(ydb.BAN_MARK["Forbidden"], result_text(row))
+        ydb.add_to_wishlist(self.db, a)
+        [row] = self.repo.query(text=str(a), limit=5)
+        self.assertTrue(result_text(row).endswith(f"{ydb.BAN_MARK['Forbidden']}  ★"))
+
     def test_browse_order_and_limit(self):
         rows = self.repo.query()
         self.assertEqual(len(rows), 300)
@@ -1108,6 +1122,16 @@ class CollectionPrintAndLinkTests(QtTestCase):
         self.assertIn(f"im Bestand: {before + 2}", panel.coll_box.title())
         panel.show_card(repo.get_card(self.main_ids(1)[0]))         # neue Karte
         self.assertEqual(panel.set_cb.currentIndex(), 0)
+
+    def test_detail_shows_banlist_line(self):
+        repo = CardRepository(self.db)
+        panel = self.track(carddetail.DetailPanel(repo))
+        cid = self.main_ids(1)[0]
+        panel.show_card(repo.get_card(cid))
+        self.assertNotIn("Banliste", panel.stats.text())
+        self.set_banlist({cid: "Semi-Limited"})
+        panel.show_card(repo.get_card(cid))
+        self.assertIn("TCG-Banliste: Semi-limitiert (2)", panel.stats.text())
 
     def test_add_asks_for_rarity_when_set_has_several(self):
         repo = CardRepository(self.db)

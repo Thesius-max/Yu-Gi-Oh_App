@@ -48,10 +48,22 @@ def result_text(card) -> str:
         text = f"{name}  [ATK {card['atk']}]"
     else:
         text = f"{name}  [ATK {card['atk']} / DEF {card['def']}]"
+    ban = _field(card, "ban")
+    if ban in ydb.BAN_MARK:
+        text += f"  {ydb.BAN_MARK[ban]}"
     return text + WISH_MARK if _wish_of(card) else text
 
 
 WISH_MARK = "  ★"
+
+# Banlisten-Auswahl im Suche-Tab (TCG): (Beschriftung, Schluessel fuer query()).
+BANLIST_CHOICES = (
+    ("egal", None),
+    ("auf der Banliste", "any"),
+    ("verboten", "Forbidden"),
+    ("limitiert", "Limited"),
+    ("semi-limitiert", "Semi-Limited"),
+)
 
 # Besitz-Auswahl im Suche-Tab: (Beschriftung, Schluessel fuer query()).
 OWNERSHIP_CHOICES = (
@@ -63,12 +75,17 @@ OWNERSHIP_CHOICES = (
 )
 
 
+def _field(card, key: str):
+    """Feld einer Trefferzeile oder None, wenn die Zeile es nicht traegt."""
+    try:
+        return card[key]
+    except (KeyError, IndexError):
+        return None
+
+
 def _wish_of(card) -> int:
     """Wunsch-Menge einer Trefferzeile (0, wenn die Zeile keine traegt)."""
-    try:
-        return card["wish"] or 0
-    except (KeyError, IndexError):
-        return 0
+    return _field(card, "wish") or 0
 
 
 def _range_spin(maximum: int, step: int = 1, egal: int = -1) -> QSpinBox:
@@ -259,6 +276,14 @@ class SearchView(QSplitter):
             "„Überschuss / Tausch“); ★ in der Trefferliste = Wunschliste")
         self.owned_cb.currentIndexChanged.connect(self._changed)
         gf.addRow("Besitz", self.owned_cb)
+        self.ban_cb = QComboBox()
+        for label, key in BANLIST_CHOICES:
+            self.ban_cb.addItem(label, key)
+        self.ban_cb.setToolTip(
+            "Nach der TCG-Banliste filtern — ⛔ verboten, ① limitiert, "
+            "② semi-limitiert (Marken auch in der Trefferliste)")
+        self.ban_cb.currentIndexChanged.connect(self._changed)
+        gf.addRow("Banliste", self.ban_cb)
         v.addWidget(general)
 
         reset = QPushButton("Filter zurücksetzen")
@@ -339,6 +364,7 @@ class SearchView(QSplitter):
             "archetype": self.archetype(),
             "wording": self.wording_cb.currentData(),
             "ownership": self.owned_cb.currentData(),
+            "banlist": self.ban_cb.currentData(),
         }
         if kind == "monster":
             f.update(
@@ -375,7 +401,8 @@ class SearchView(QSplitter):
                        self.link_max, self.scale_min, self.scale_max,
                        self.atk_min, self.atk_max, self.def_min, self.def_max):
                 sp.setValue(sp.minimum())
-            for cb in (self.race_cb, self.arch_cb, self.wording_cb, self.owned_cb):
+            for cb in (self.race_cb, self.arch_cb, self.wording_cb, self.owned_cb,
+                       self.ban_cb):
                 cb.setCurrentIndex(0)
         finally:
             self._loading = False

@@ -785,3 +785,125 @@ class StarthandStatsDialog(QDialog):
             f"exakt gerechnet ist mindestens eine Linie zu "
             f"{pct(res['exact_any_line'])} startbar. Startbar heißt: ein "
             "Starter-Baustein der Linie liegt in der Hand.")
+
+
+class BanlistDialog(QDialog):
+    """Die TCG-Banliste: Status, Karte, Bestand und in welchen eigenen
+    Decks sie steckt (Verstoesse hervorgehoben im Hinweis). Filter nach
+    Text und Status, Doppelklick zeigt die Karte. 'Jetzt aktualisieren'
+    ruft on_update (MainWindow.update_banlist; danach reload())."""
+
+    COLUMNS = ["Status", "Name", "Bestand", "In eigenen Decks"]
+
+    def __init__(self, repo: CardRepository, parent=None, on_update=None):
+        super().__init__(parent)
+        self.repo = repo
+        self.setWindowTitle("TCG-Banliste")
+        self.resize(760, 560)
+        self.items: list[dict] = []
+        lay = QVBoxLayout(self)
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        top = QHBoxLayout()
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Karte filtern …")
+        self.filter.setClearButtonEnabled(True)
+        self.filter.textChanged.connect(self._apply_filter)
+        self.status_cb = QComboBox()
+        self.status_cb.addItem("alle", None)
+        for status in ydb.BAN_STATUS_ORDER:
+            self.status_cb.addItem(ydb.BAN_STATUS_DE[status], status)
+        self.status_cb.addItem("in eigenen Decks", "decks")
+        self.status_cb.currentIndexChanged.connect(self._apply_filter)
+        top.addWidget(self.filter, stretch=1)
+        top.addWidget(self.status_cb)
+        lay.addLayout(top)
+        self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for col, width in ((0, 130), (2, 70), (3, 220)):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            self.table.setColumnWidth(col, width)
+        self.table.cellDoubleClicked.connect(self._open_card)
+        lay.addWidget(self.table, stretch=1)
+        row = QHBoxLayout()
+        self.update_btn = QPushButton("Jetzt aktualisieren")
+        self.update_btn.setToolTip("Aktuelle TCG-Banliste von YGOPRODeck laden "
+                                   "(braucht Internet, ~0,5 MB)")
+        self.update_btn.setEnabled(on_update is not None)
+        if on_update is not None:
+            self.update_btn.clicked.connect(on_update)
+        close = QPushButton("Schließen")
+        close.clicked.connect(self.accept)
+        row.addWidget(self.update_btn)
+        row.addStretch()
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.reload()
+
+    def reload(self) -> None:
+        db = self.repo.db_path
+        self.items = ydb.list_banlist(db)
+        date = ydb.banlist_date(db)
+        if date is None:
+            self.info.setText(
+                "Noch keine Banliste geladen. „Jetzt aktualisieren“ lädt die "
+                "aktuelle TCG-Liste (auch jedes Kartendaten-Update bringt sie mit).")
+        else:
+            counts = {s: sum(i["status"] == s for i in self.items)
+                      for s in ydb.BAN_STATUS_ORDER}
+            issues = sum(len(ydb.deck_banlist_issues(db, d["deck_id"])) > 0
+                         for d in ydb.list_decks(db))
+            stand = datetime.date.fromisoformat(date).strftime("%d.%m.%Y")
+            self.info.setText(
+                f"Stand: abgerufen am {stand} · "
+                + ", ".join(f"{n} {ydb.BAN_STATUS_DE[s].lower()}"
+                            for s, n in counts.items())
+                + (f" · ⚠ {issues} eigene(s) Deck(s) mit Verstößen (siehe Deck-Tab)"
+                   if issues else " · deine Decks halten die Liste ein")
+                + ". Die Banliste warnt nur, sie blockiert nichts.")
+        self.table.setRowCount(len(self.items))
+        for r, i in enumerate(self.items):
+            over = any(n > i["limit"] for _d, n in i["decks"])
+            cells = (
+                f"{ydb.BAN_MARK[i['status']]} {ydb.ban_label(i['status'])}",
+                i["name"],
+                str(i["owned"]) if i["owned"] else "—",
+                ", ".join(f"{d} {n}x" for d, n in i["decks"]) + ("  ⚠" if over else ""),
+            )
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if col == 1:
+                    item.setData(Qt.ItemDataRole.UserRole, i["card_id"])
+                    item.setToolTip(i["name_en"])
+                if col == 3 and over:
+                    item.setToolTip(f"Mehr als {i['limit']} Kopie(n) in einem Deck")
+                self.table.setItem(r, col, item)
+        self._apply_filter()
+
+    def _apply_filter(self, *_a) -> None:
+        needle = self.filter.text().strip().casefold()
+        status = self.status_cb.currentData()
+        for r, i in enumerate(self.items):
+            hit = (not needle or needle in i["name"].casefold()
+                   or needle in i["name_en"].casefold())
+            if status == "decks":
+                hit = hit and bool(i["decks"])
+            elif status:
+                hit = hit and i["status"] == status
+            self.table.setRowHidden(r, not hit)
+
+    def visible_ids(self) -> list[int]:
+        return [self.table.item(r, 1).data(Qt.ItemDataRole.UserRole)
+                for r in range(self.table.rowCount()) if not self.table.isRowHidden(r)]
+
+    def _open_card(self, row: int, _col: int = 0) -> None:
+        item = self.table.item(row, 1)
+        if item is not None:
+            navigation.open_card(item.data(Qt.ItemDataRole.UserRole))

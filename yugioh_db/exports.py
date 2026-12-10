@@ -23,7 +23,7 @@ from .cards import (
 )
 from .wishlist import collection_surplus, list_wishlist
 from .collection import (
-    COLLECTION_USAGE, collection_set_overview, list_collection_cards, prints_summary, set_missing_cards,
+    COLLECTION_USAGE, collection_set_overview, list_collection_cards, prints_summary, set_missing_cards, set_missing_rarities,
 )
 from .combos import (
     COMBO_ROLES, ROLE_LABEL, combo_cards, combo_coverage, combo_steps,
@@ -726,9 +726,21 @@ def _set_title(db_path: str, prefix: str) -> str:
     return prefix.strip().rstrip("-").upper()
 
 
-def export_set_missing_text(db_path: str, prefix: str) -> str:
+def export_set_missing_text(db_path: str, prefix: str, by_rarity: bool = False) -> str:
     """Fehlende Karten eines Sets als lesbare Liste (Set-Nummer, Name,
-    Seltenheiten) -- z. B. zum Mitnehmen beim Kartenkauf."""
+    Seltenheiten) -- z. B. zum Mitnehmen beim Kartenkauf. by_rarity: je
+    fehlender Seltenheit (set_missing_rarities) statt je fehlender Karte."""
+    if by_rarity:
+        items = set_missing_rarities(db_path, prefix)
+        out = [f"Fehlende Seltenheiten: {_set_title(db_path, prefix)}",
+               f"Stand: {datetime.date.today().strftime('%d.%m.%Y')} · "
+               f"{len(items)} Druck(e) fehlen", ""]
+        for i in items:
+            own = f"  (im Bestand {i['owned']}x)" if i["owned"] else ""
+            out.append(f"  {', '.join(i['codes'])}  {i['name']}  [{i['rarity']}]{own}")
+        if not items:
+            out.append("  (keine — alle Seltenheiten des Sets erfasst)")
+        return "\n".join(out) + "\n"
     cards = set_missing_cards(db_path, prefix)
     out = [f"Fehlende Karten: {_set_title(db_path, prefix)}",
            f"Stand: {datetime.date.today().strftime('%d.%m.%Y')} · "
@@ -741,8 +753,17 @@ def export_set_missing_text(db_path: str, prefix: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def export_set_missing_csv(db_path: str, prefix: str) -> str:
-    """Fehlende Karten eines Sets als CSV (Semikolon, fuer Excel)."""
+def export_set_missing_csv(db_path: str, prefix: str, by_rarity: bool = False) -> str:
+    """Fehlende Karten eines Sets als CSV (Semikolon, fuer Excel);
+    by_rarity wie export_set_missing_text."""
+    if by_rarity:
+        return _to_csv(
+            ("Set-Nummer", "Name", "Name (EN)", "Passcode", "Seltenheit",
+             "Im Bestand", "Eigene Seltenheiten im Set"),
+            [[", ".join(i["codes"]), i["name"], i["name_en"], i["card_id"],
+              i["rarity"], i["owned"], ", ".join(i["have"])]
+             for i in set_missing_rarities(db_path, prefix)],
+        )
     return _to_csv(
         ("Set-Nummer", "Name", "Name (EN)", "Passcode", "Seltenheiten"),
         [[", ".join(c["codes"]), c["name"], c["name_en"], c["card_id"],

@@ -1080,9 +1080,12 @@ class ShoppingAndCardLinkFlowTests(E2ETestCase):
         deck = ydb.create_deck(self.db, "Wunschdeck")
         ydb.add_card_to_deck(self.db, deck, cid, count=2)
         w.tabs.setCurrentWidget(w.deck_view)
+        w.deck_view.reload_decks()
+        w.deck_view.select_deck(deck)
         base = os.path.join(self._dir, "einkauf")
 
         def check(dlg):
+            self.assertEqual(dlg.deck_cb.currentData(), deck)    # aktuelles Deck
             ids = [dlg.table.item(r, 0).data(UR) for r in range(dlg.table.rowCount())]
             self.assertIn(cid, ids)
             self.assertIn("fehlende Kopie", dlg.summary.text())
@@ -1108,6 +1111,40 @@ class ShoppingAndCardLinkFlowTests(E2ETestCase):
         self.assertEqual(w._card_dialog.current_id, 14558127)
         self.assertIs(w.tabs.currentWidget(), w.rulebook_view)  # Tab bleibt
         w._card_dialog.close()
+
+
+
+class BanlistFlowTests(E2ETestCase):
+    def test_update_banlist_from_menu(self):
+        w = self.window()
+        deck = self.use_deck(w)
+        card = ydb.deck_cards(self.db, deck, "main")[0]["card_id"]
+        filler = [r[0] for r in self.query(
+            "SELECT id FROM cards WHERE id != ? ORDER BY id LIMIT 40", (card,))]
+        bl = {cid: "Forbidden" for cid in filler}
+        bl[card] = "Forbidden"
+        real = ydb.refresh_banlist
+        seen = []
+
+        def dialog(dlg):
+            self.assertIn("Noch keine Banliste", dlg.info.text())
+            with mock.patch.object(ydb, "refresh_banlist",
+                                   side_effect=lambda db: real(db, bl)):
+                dlg.update_btn.click()
+                pump()
+            seen.append(dlg.visible_ids())
+            return 0
+        self.ui.dialogs["BanlistDialog"] = dialog
+        self.trigger(w, "TCG-Banliste…")
+        self.assertEqual(len(seen[0]), 41)
+        self.assertIn("verboten (TCG)", w.deck_view.status.text())
+        self.assertIn("TCG-Banliste aktualisiert: 41 neu", w.statusBar().currentMessage())
+        # Fehlschlag: Warnung, Liste bleibt.
+        with mock.patch.object(ydb, "refresh_banlist", side_effect=RuntimeError("kaputt")):
+            self.trigger(w, "Banliste aktualisieren (TCG)")
+            pump()
+        self.assertIn("Banliste nicht aktualisiert", self.ui.titles("warning"))
+        self.assertEqual(len(ydb.banlist_status(self.db)), 41)
 
 
 if __name__ == "__main__":

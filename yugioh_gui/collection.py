@@ -386,7 +386,7 @@ class SetOverviewDialog(QDialog):
     Doppelklick (oder 'Sammlung zeigen') waehlt das Set -> 'chosen' (Kuerzel)
     und der Aufrufer filtert die Sammlung darauf."""
 
-    COLUMNS = ["Set", "Name", "Besitz", "Anteil", "Druck aus dem Set"]
+    COLUMNS = ["Set", "Name", "Besitz", "Anteil", "Druck aus dem Set", "Seltenheiten"]
 
     def __init__(self, repo: CardRepository, parent=None):
         super().__init__(parent)
@@ -399,7 +399,9 @@ class SetOverviewDialog(QDialog):
         info = QLabel(
             f"{len(self._sets)} Sets mit mindestens einer eigenen Karte. "
             "„Besitz“ zählt Karten des Sets, die du in irgendeinem Druck hast; "
-            "„Druck aus dem Set“ nur erfasste Drucke genau dieses Sets.")
+            "„Druck aus dem Set“ nur erfasste Drucke genau dieses Sets; "
+            "„Seltenheiten“ zählt Karte + Seltenheit, die du als Druck dieses "
+            "Sets mit Seltenheit erfasst hast.")
         info.setWordWrap(True)
         info.setObjectName("HintLabel")
         lay.addWidget(info)
@@ -416,7 +418,7 @@ class SetOverviewDialog(QDialog):
         header = self.table.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        for col, width in ((0, 80), (2, 80), (3, 70), (4, 120)):
+        for col, width in ((0, 80), (2, 80), (3, 70), (4, 120), (5, 100)):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
             self.table.setColumnWidth(col, width)
         self.table.cellDoubleClicked.connect(lambda r, _c: self._choose(r))
@@ -424,7 +426,8 @@ class SetOverviewDialog(QDialog):
         row = QHBoxLayout()
         row.addStretch()
         self.missing_btn = QPushButton("Fehlende Karten…")
-        self.missing_btn.setToolTip("Karten des gewählten Sets, die dir noch fehlen")
+        self.missing_btn.setToolTip("Karten oder Seltenheiten des gewählten Sets, "
+                                    "die dir noch fehlen")
         self.missing_btn.clicked.connect(
             lambda: self.open_missing(self.table.currentRow()))
         show_btn = QPushButton("Sammlung zeigen")
@@ -447,6 +450,8 @@ class SetOverviewDialog(QDialog):
                 _SortItem(f"{s['owned']}/{s['total']}", (s["owned"], s["total"])),
                 _SortItem(pct(s["pct"]), s["pct"]),
                 _SortItem(str(s["owned_print"]), s["owned_print"]),
+                _SortItem(f"{s['rarity_owned']}/{s['rarity_total']}",
+                          (s["rarity_owned"], s["rarity_total"])),
             )
             for col, item in enumerate(cells):
                 self.table.setItem(r, col, item)
@@ -468,69 +473,63 @@ class SetOverviewDialog(QDialog):
         self.chosen = self.table.item(row, 0).text()
         self.accept()
 
-    def open_missing(self, row: int) -> None:
-        """Fehlende Karten des Sets in Zeile 'row' zeigen."""
+    def open_missing(self, row: int, by_rarity: bool = False) -> None:
+        """Fehlende Karten (by_rarity: Seltenheiten) des Sets in Zeile 'row'."""
         if row < 0 or self.table.item(row, 0) is None:
             return
-        dlg = SetMissingDialog(self.repo, self.table.item(row, 0).text(), self)
+        dlg = SetMissingDialog(self.repo, self.table.item(row, 0).text(), self,
+                               by_rarity=by_rarity)
         dlg.exec()
         dlg.deleteLater()
 
 
 class SetMissingDialog(QDialog):
-    """Karten eines Sets, die in der Sammlung fehlen (kein Druck vorhanden):
-    Set-Nummer, Name, Seltenheiten. Doppelklick zeigt die Karte, Export als
-    .txt/.pdf oder .csv (z. B. als Kaufliste)."""
+    """Was in einem Set fehlt, umschaltbar: fehlende Karten (kein Druck
+    vorhanden; Set-Nummer, Name, Seltenheiten) oder fehlende Seltenheiten
+    (Karte + Seltenheit ohne eigenen Druck dieses Sets in genau der
+    Seltenheit). Doppelklick zeigt die Karte, Export (.txt/.pdf/.csv) und
+    Wunschliste folgen der Ansicht."""
 
     COLUMNS = ["Set-Nr.", "Name", "Seltenheiten"]
+    RARITY_COLUMNS = ["Set-Nr.", "Name", "Seltenheit", "Im Bestand"]
 
-    def __init__(self, repo: CardRepository, prefix: str, parent=None):
+    def __init__(self, repo: CardRepository, prefix: str, parent=None,
+                 by_rarity: bool = False):
         super().__init__(parent)
         self.repo = repo
         self.prefix = prefix
-        self.cards = ydb.set_missing_cards(repo.db_path, prefix)
-        self.setWindowTitle(f"Fehlende Karten — {prefix}")
+        self.items: list[dict] = []
         self.resize(720, 520)
         lay = QVBoxLayout(self)
-        self.info = QLabel(
-            f"{len(self.cards)} Karte(n) aus {prefix} fehlen in deiner Sammlung."
-            if self.cards else f"Du besitzt alle Karten aus {prefix}.")
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Zeigen:"))
+        self.mode_cb = QComboBox()
+        self.mode_cb.addItem("fehlende Karten", False)
+        self.mode_cb.addItem("fehlende Seltenheiten", True)
+        self.mode_cb.setToolTip(
+            "Fehlende Seltenheiten: jede Seltenheit des Sets, die du nicht als "
+            "Druck dieses Sets mit genau dieser Seltenheit erfasst hast "
+            "(Seltenheit über „Drucke“ bzw. beim Hinzufügen)")
+        top.addWidget(self.mode_cb)
+        top.addStretch()
+        lay.addLayout(top)
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
         lay.addWidget(self.info)
-        self.table = QTableWidget(len(self.cards), len(self.COLUMNS))
-        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         header = self.table.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(0, 120)
-        self.table.setColumnWidth(2, 220)
-        for r, c in enumerate(self.cards):
-            cells = (", ".join(c["codes"]), c["name"],
-                     ", ".join(ydb.rarity_short(x) for x in c["rarities"]))
-            for col, text in enumerate(cells):
-                item = QTableWidgetItem(text)
-                if col == 1:
-                    item.setData(Qt.ItemDataRole.UserRole, c["card_id"])
-                    item.setToolTip(c["name_en"])
-                if col == 2:
-                    item.setToolTip(", ".join(c["rarities"]))
-                self.table.setItem(r, col, item)
         self.table.cellDoubleClicked.connect(self._open_card)
         lay.addWidget(self.table, stretch=1)
         row = QHBoxLayout()
         row.addStretch()
         self.wish_btn = QPushButton("Auf die Wunschliste")
-        self.wish_btn.setToolTip("Markierte Karten (ohne Auswahl: alle) je einmal "
-                                 "auf die Wunschliste setzen")
-        self.wish_btn.setEnabled(bool(self.cards))
         self.wish_btn.clicked.connect(self.add_to_wishlist)
         self.export_btn = QPushButton("Exportieren…")
-        self.export_btn.setEnabled(bool(self.cards))
         self.export_btn.clicked.connect(self._export)
         close = QPushButton("Schließen")
         close.clicked.connect(self.accept)
@@ -538,6 +537,73 @@ class SetMissingDialog(QDialog):
         row.addWidget(self.export_btn)
         row.addWidget(close)
         lay.addLayout(row)
+        self.mode_cb.setCurrentIndex(1 if by_rarity else 0)
+        self.mode_cb.currentIndexChanged.connect(self.reload)
+        self.reload()
+
+    @property
+    def cards(self) -> list[dict]:
+        """Alias aus der Zeit vor der Seltenheits-Ansicht."""
+        return self.items
+
+    def by_rarity(self) -> bool:
+        return bool(self.mode_cb.currentData())
+
+    def reload(self, *_a) -> None:
+        rar = self.by_rarity()
+        db, prefix = self.repo.db_path, self.prefix
+        self.items = (ydb.set_missing_rarities(db, prefix) if rar
+                      else ydb.set_missing_cards(db, prefix))
+        self.setWindowTitle(
+            f"Fehlende {'Seltenheiten' if rar else 'Karten'} — {prefix}")
+        if rar:
+            self.info.setText(
+                f"{len(self.items)} Druck(e) aus {prefix} fehlen dir in dieser "
+                "Seltenheit. Gezählt werden nur Drucke dieses Sets mit erfasster "
+                "Seltenheit." if self.items else
+                f"Du hast alle Seltenheiten aus {prefix} als Druck erfasst.")
+        else:
+            self.info.setText(
+                f"{len(self.items)} Karte(n) aus {prefix} fehlen in deiner Sammlung."
+                if self.items else f"Du besitzt alle Karten aus {prefix}.")
+        columns = self.RARITY_COLUMNS if rar else self.COLUMNS
+        self.table.clearContents()
+        self.table.setColumnCount(len(columns))
+        self.table.setHorizontalHeaderLabels(columns)
+        self.table.setRowCount(len(self.items))
+        header = self.table.horizontalHeader()
+        for col in range(len(columns)):
+            header.setSectionResizeMode(
+                col, QHeaderView.ResizeMode.Stretch if col == 1
+                else QHeaderView.ResizeMode.Interactive)
+        self.table.setColumnWidth(0, 120)
+        self.table.setColumnWidth(2, 180 if rar else 220)
+        if rar:
+            self.table.setColumnWidth(3, 90)
+        for r, c in enumerate(self.items):
+            if rar:
+                cells = (", ".join(c["codes"]), c["name"], c["rarity"],
+                         str(c["owned"]) if c["owned"] else "—")
+            else:
+                cells = (", ".join(c["codes"]), c["name"],
+                         ", ".join(ydb.rarity_short(x) for x in c["rarities"]))
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if col == 1:
+                    item.setData(Qt.ItemDataRole.UserRole, c["card_id"])
+                    item.setToolTip(c["name_en"])
+                if col == 2:
+                    item.setToolTip(c["rarity"] if rar else ", ".join(c["rarities"]))
+                if col == 3 and c["have"]:
+                    item.setToolTip("Im Set erfasst: " + ", ".join(c["have"]))
+                self.table.setItem(r, col, item)
+        self.wish_btn.setToolTip(
+            "Markierte Einträge (ohne Auswahl: alle) auf die Wunschliste — je "
+            "fehlender Seltenheit eine Kopie mehr, die Seltenheit als Notiz"
+            if rar else
+            "Markierte Karten (ohne Auswahl: alle) je einmal auf die Wunschliste setzen")
+        self.wish_btn.setEnabled(bool(self.items))
+        self.export_btn.setEnabled(bool(self.items))
 
     def _open_card(self, row: int, _col: int = 0) -> None:
         item = self.table.item(row, 1)
@@ -545,34 +611,52 @@ class SetMissingDialog(QDialog):
             navigation.open_card(item.data(Qt.ItemDataRole.UserRole))
 
     def add_to_wishlist(self) -> int:
-        """Markierte (ohne Auswahl: alle) fehlenden Karten auf die Wunschliste."""
+        """Markierte (ohne Auswahl: alle) Eintraege auf die Wunschliste.
+        Karten-Ansicht: Ziel 1 je Karte. Seltenheiten: Ziel = Bestand +
+        Anzahl gewaehlter Seltenheiten der Karte, Notiz „RA01: Secret Rare“."""
         rows = sorted({i.row() for i in self.table.selectedItems()}) or range(
             self.table.rowCount())
-        ids = [self.table.item(r, 1).data(Qt.ItemDataRole.UserRole) for r in rows]
-        ydb.add_many_to_wishlist(self.repo.db_path, [(cid, 1) for cid in ids])
-        msg = f"{len(ids)} Karte(n) aus {self.prefix} auf der Wunschliste"
+        chosen = [self.items[r] for r in rows]
+        if self.by_rarity():
+            per_card: dict[int, list[dict]] = {}
+            for c in chosen:
+                per_card.setdefault(c["card_id"], []).append(c)
+            ydb.add_many_to_wishlist(self.repo.db_path, [
+                (cid, cs[0]["owned"] + len(cs),
+                 f"{self.prefix}: " + ", ".join(c["rarity"] for c in cs))
+                for cid, cs in per_card.items()])
+            n = len(per_card)
+        else:
+            ydb.add_many_to_wishlist(self.repo.db_path,
+                                     [(c["card_id"], 1) for c in chosen])
+            n = len(chosen)
+        msg = f"{n} Karte(n) aus {self.prefix} auf der Wunschliste"
         self.info.setText(msg)
         navigation.show_status(msg)
-        return len(ids)
+        return n
 
     def _export(self) -> None:
+        rar = self.by_rarity()
+        what = "Seltenheiten" if rar else "Karten"
         path, selected = QFileDialog.getSaveFileName(
-            self, "Fehlende Karten exportieren", f"fehlend-{self.prefix}.txt",
+            self, f"Fehlende {what} exportieren",
+            f"fehlend-{'seltenheiten-' if rar else ''}{self.prefix}.txt",
             "Textdatei (*.txt);;PDF-Datei (*.pdf);;CSV für Excel (*.csv)")
         if not path:
             return
         path, ext = resolve_export_path(
             path, selected, {"PDF": ".pdf", "CSV": ".csv", "Text": ".txt"}, ".txt")
+        db = self.repo.db_path
         try:
             if ext == ".csv":
-                write_csv_file(path, ydb.export_set_missing_csv(self.repo.db_path, self.prefix))
+                write_csv_file(path, ydb.export_set_missing_csv(db, self.prefix, by_rarity=rar))
             else:
-                text = ydb.export_set_missing_text(self.repo.db_path, self.prefix)
+                text = ydb.export_set_missing_text(db, self.prefix, by_rarity=rar)
                 (write_text_pdf if ext == ".pdf" else write_text_file)(path, text)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Export fehlgeschlagen", str(exc))
             return
-        navigation.show_status(f"Fehlende Karten exportiert nach {path}")
+        navigation.show_status(f"Fehlende {what} exportiert nach {path}")
 
 
 def _export_list(parent, title: str, default: str, text_fn, csv_fn) -> None:

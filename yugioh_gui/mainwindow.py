@@ -31,6 +31,7 @@ from .carddetail import CardDetailDialog, DetailPanel
 from .collection import CollectionView
 from .combos import ComboView
 from .deck import DeckView
+from .deck_dialogs import BanlistDialog
 from .manual import HelpView
 from ._rules import MODES as R_MODES
 from .playtest import PlayTestView
@@ -353,6 +354,16 @@ class MainWindow(QMainWindow):
         self._update_action = menu.addAction("Kartendaten aktualisieren…")
         self._update_action.triggered.connect(self._start_update)
         menu.addSeparator()
+        self._banlist_action = menu.addAction("TCG-Banliste…")
+        self._banlist_action.setToolTip(
+            "Verbotene/limitierte Karten und Verstöße deiner Decks")
+        self._banlist_action.triggered.connect(self.open_banlist)
+        self._ban_update_action = menu.addAction("Banliste aktualisieren (TCG)")
+        self._ban_update_action.setToolTip(
+            "Nur die aktuelle TCG-Banliste laden (~0,5 MB); jedes "
+            "Kartendaten-Update bringt sie ohnehin mit")
+        self._ban_update_action.triggered.connect(self.update_banlist)
+        menu.addSeparator()
         self._app_check_action = menu.addAction("Auf neue App-Version prüfen")
         self._app_check_action.triggered.connect(
             lambda: self._check_app_version(manual=True)
@@ -544,6 +555,7 @@ class MainWindow(QMainWindow):
     def _set_data_actions_enabled(self, on: bool) -> None:
         self._check_action.setEnabled(on)
         self._update_action.setEnabled(on)
+        self._ban_update_action.setEnabled(on)
         self._backup_action.setEnabled(on)
         self._restore_action.setEnabled(on)
 
@@ -676,6 +688,49 @@ class MainWindow(QMainWindow):
             f"eine Sicherung neben ihr ({os.path.basename(self.repo.db_path)}"
             ".bak).",
         )
+
+    # -- TCG-Banliste ------------------------------------------------------------
+
+    def open_banlist(self) -> None:
+        if not self.repo.exists():
+            return
+        dlg = BanlistDialog(self.repo, self, on_update=self.update_banlist)
+        self._banlist_dialog = dlg
+        try:
+            dlg.exec()
+        finally:
+            self._banlist_dialog = None
+            dlg.deleteLater()
+
+    def update_banlist(self) -> None:
+        """Nur die TCG-Banliste neu laden (Hintergrund); Kartendaten bleiben."""
+        if not self.repo.exists():
+            return
+        self._set_data_actions_enabled(False)
+        self._show_status("Lade die TCG-Banliste …")
+        self._ban_signals = DbTaskSignals()
+        self._ban_signals.done.connect(self._on_banlist_done)
+        self._ban_signals.failed.connect(self._on_banlist_failed)
+        db_path = self.repo.db_path
+        QThreadPool.globalInstance().start(
+            DbTask(lambda: ydb.refresh_banlist(db_path), self._ban_signals))
+
+    def _on_banlist_done(self, changes) -> None:
+        self._set_data_actions_enabled(True)
+        self._refresh_all()
+        if getattr(self, "_banlist_dialog", None) is not None:
+            self._banlist_dialog.reload()
+        n = {k: len(v) for k, v in changes.items()}
+        self._show_status(
+            "TCG-Banliste aktualisiert"
+            + (f": {n['added']} neu, {n['changed']} geändert, {n['removed']} entfernt"
+               if any(n.values()) else " — keine Änderungen"))
+
+    def _on_banlist_failed(self, msg: str) -> None:
+        self._set_data_actions_enabled(True)
+        QMessageBox.warning(
+            self, "Banliste nicht aktualisiert",
+            f"{msg}\n\nDie bisherige Banliste bleibt unverändert.")
 
     def _refresh_all(self) -> None:
         """Nach einem Daten-Update: Such-Filter neu befüllen (neue Archetypen

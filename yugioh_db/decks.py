@@ -10,6 +10,7 @@ import sqlite3
 from typing import Optional
 
 from .cards import PLAY_INFO_COLUMNS, deck_zone_for, play_info_from_row
+from .banlist import banlist_check_text, banlist_date, deck_banlist_issues
 from .schema import _conn, bound_sql, name_sort_key, owned_sql
 
 
@@ -451,6 +452,12 @@ def validate_deck(db_path: str, deck_id: int) -> list[tuple[bool, str]]:
         ).fetchall()
     for r in over:
         checks.append((False, f"{r['name']}: {r['n']} Kopien"))
+    # TCG-Banliste: beratend wie alles hier (nur ohne geladene Liste still).
+    if banlist_date(db_path) is not None:
+        issues = deck_banlist_issues(db_path, deck_id)
+        checks.extend((False, banlist_check_text(i)) for i in issues)
+        if not issues:
+            checks.append((True, "Banliste (TCG)"))
     return checks
 
 

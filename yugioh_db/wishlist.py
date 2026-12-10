@@ -55,16 +55,17 @@ def add_to_wishlist(db_path: str, card_id: int, quantity: int = 1,
 
 def add_many_to_wishlist(db_path: str, items) -> dict[int, tuple[int, int]]:
     """Mehrere Karten in EINER Transaktion auf die Wunschliste (Regeln wie
-    add_to_wishlist): items = [(card_id, Ziel-Menge), ...]. Eine unbekannte
+    add_to_wishlist): items = [(card_id, Ziel-Menge[, Notiz]), ...]. Eine unbekannte
     Karte bricht alles ab (ValueError, nichts gespeichert). Rueckgabe:
     {card_id: (Ziel vorher, Ziel jetzt)} -- vorher 0 = neu."""
     out: dict[int, tuple[int, int]] = {}
     with _conn(db_path) as conn:
-        for card_id, quantity in items:
+        for card_id, quantity, *notes in items:
             row = conn.execute("SELECT quantity FROM wishlist WHERE card_id = ?",
                                (card_id,)).fetchone()
-            before = row["quantity"] if row else 0
-            out[card_id] = (before, _add_wish(conn, card_id, quantity, None))
+            before = out[card_id][0] if card_id in out else (row["quantity"] if row else 0)
+            out[card_id] = (before, _add_wish(conn, card_id, quantity,
+                                              notes[0] if notes else None))
         conn.commit()
     return out
 

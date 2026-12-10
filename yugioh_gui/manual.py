@@ -112,6 +112,10 @@ ausgeblendeten Filter nicht — zurück bei *Monster* sind sie wieder da.
   Wunschliste brauchen — dieselben Karten wie unter „Überschuss / Tausch“) oder
   *auf der Wunschliste*. Karten auf der Wunschliste tragen in der
   Trefferliste ein **★**.
+- **Banliste:** Karten der **TCG-Banliste** — *verboten*, *limitiert*,
+  *semi-limitiert* oder alle drei. In der Trefferliste stehen die Marken
+  **⛔** (verboten), **①** (limitiert, 1 Kopie) und **②** (semi-limitiert,
+  2 Kopien); im Detailbereich steht zusätzlich eine Zeile „TCG-Banliste: …“.
 - **Filter zurücksetzen** stellt alles auf „egal“ (der Suchtext bleibt).
 
 Jede Änderung sucht sofort neu.
@@ -238,12 +242,21 @@ im Suche-Tab folgen bei einer Texteingabe der Relevanz.
 - **Listen ▾ → Sets…** — zeigt je Set, wie viele seiner Karten du besitzt (`45/79`,
   in Prozent). „Besitz“ zählt jede Karte des Sets, egal aus welchem Druck;
   **„Druck aus dem Set“** zählt nur Drucke, die du genau diesem Set
-  zugeordnet hast. Die Spaltenköpfe sortieren. Ein Doppelklick auf ein Set
+  zugeordnet hast, **„Seltenheiten“** die Paare aus Karte und Seltenheit,
+  die du als Druck dieses Sets mit genau dieser Seltenheit erfasst hast
+  (`3/58`). Die Spaltenköpfe sortieren. Ein Doppelklick auf ein Set
   filtert die Sammlung darauf. **Fehlende Karten…** listet die Karten des
   gewählten Sets, die du in keinem Druck besitzt (Set-Nummer, Name,
   Seltenheiten), und exportiert sie als `.txt`, `.pdf` oder `.csv` — etwa
   als Kaufliste; **Auf die Wunschliste** setzt die markierten Karten (ohne
-  Auswahl: alle) je einmal auf die Wunschliste.
+  Auswahl: alle) je einmal auf die Wunschliste. Oben schaltest du mit
+  **Zeigen:** auf *fehlende Seltenheiten* um: jede Seltenheit des Sets, die
+  du nicht als Druck dieses Sets in genau dieser Seltenheit hast (Drucke
+  ohne erfasste Seltenheit zählen nicht — Seltenheit über „Drucke“ oder
+  beim Hinzufügen nachtragen). „Im Bestand“ zeigt, wie viele Kopien der
+  Karte du schon in irgendeinem Druck hast. Auf die Wunschliste kommt die
+  Karte dann mit einer Kopie mehr je gewählter Seltenheit, die
+  Seltenheiten stehen in der Notiz; Export wie oben.
 - **Listen ▾ → Wunschliste…** — Karten, die du haben willst. **Wunsch** ist
   die Menge, die du **insgesamt** besitzen willst; „Fehlt“ rechnet den
   Bestand dagegen. Menge und Notiz änderst du per Doppelklick, **+ Karte…**
@@ -317,6 +330,13 @@ drei Zonen **Main / Extra / Side** mit **einer** Knopfleiste, rechts die
 - **⚠ fehlt n** markiert Karten, für die dein Sammlungsbestand nicht reicht
   (Kopien in anderen Decks binden Bestand). Das ist nur ein **Hinweis** —
   Deckbuilding über den Bestand hinaus bleibt für geplante Käufe erlaubt.
+- **TCG-Banliste:** Karten auf der Liste tragen in den Zonen **⛔** / **①** /
+  **②** (Tooltip nennt den Status). Hat das Deck mehr Kopien als erlaubt —
+  Main, Extra und Side zusammen —, steht das als **✗** in der Statuszeile
+  (z. B. „Karte: 2 Kopien (Limitiert: 1)“), sonst „✓ Banliste (TCG)“. Auch
+  das ist nur ein **Hinweis**: Decks für andere Formate oder ältere Listen
+  bleiben möglich. Die Hebel-Analyse schlägt für limitierte Karten keine
+  weitere Kopie vor. Ohne geladene Banliste entfällt die Prüfung.
 
 ## Import & Export
 
@@ -364,7 +384,9 @@ Decks; Referenz-Decks zählen nicht) und deine **Wunschliste** zu erfüllen
 (Bedarf mindestens die Wunsch-Menge) — je Karte Fehlmenge, Bedarf, Bestand
 und wofür sie gebraucht wird. Doppelklick öffnet die Kartendetails,
 **Exportieren…** speichert die Liste als `.txt`, `.pdf`, `.md` oder
-**CSV für Excel**. Die Auswahl **Deck:** zeigt nur, was **einem** Deck
+**CSV für Excel**. Aus dem Deck-Tab geöffnet ist das **aktuelle Deck**
+schon gewählt; „(alle + Wunschliste)“ zeigt den Gesamtbedarf. Die Auswahl
+**Deck:** zeigt nur, was **einem** Deck
 fehlt — dieselben Zahlen wie „⚠ fehlt n“ im Deck-Tab (Kopien in anderen
 eigenen Decks zählen als gebunden); Export und „Gekauft“ folgen der
 Auswahl. **Gekauft** bucht die markierten Karten (Mehrfachauswahl
@@ -716,6 +738,17 @@ Alles über das Menü **„Daten"**.
 - **Kartendaten aktualisieren…** — lädt die Daten neu (braucht Internet). Läuft
   im Hintergrund, legt vorher eine `.bak`-Sicherung an und aktualisiert Karten
   per UPSERT — **deine Sammlung, Decks und Kombos bleiben unangetastet**.
+  Die aktuelle **TCG-Banliste** kommt dabei automatisch mit.
+- **TCG-Banliste…** — alle verbotenen, limitierten und semi-limitierten
+  Karten mit Stand (Abrufdatum), deinem Bestand und den eigenen Decks, in
+  denen sie stecken (⚠ = mehr Kopien als erlaubt). Filter nach Text, Status
+  oder „in eigenen Decks“; Doppelklick zeigt die Karte. **Jetzt
+  aktualisieren** lädt die Liste neu.
+- **Banliste aktualisieren (TCG)** — lädt **nur** die Banliste (etwa 0,5 MB
+  statt der ganzen Kartendaten), z. B. nach einer neuen Liste von Konami.
+  Die Statusleiste meldet, wie viele Karten neu, geändert oder entfernt
+  sind. Bei einer leeren oder unvollständigen Antwort bleibt die alte Liste.
+  Gilt nur für das **TCG**, nicht für die OCG.
 
 ## App-Version
 

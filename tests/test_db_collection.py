@@ -570,6 +570,46 @@ class SetMissingTests(CardIdsTestCase):
         self.assertEqual(len(lines), len(missing) + 1)
 
 
+    def test_missing_rarities_follow_recorded_prints(self):
+        s = self._a_set()
+        prefix = s["prefix"]
+        rows = self.query(
+            "SELECT DISTINCT card_id, rarity FROM card_sets WHERE UPPER(set_code) LIKE ? "
+            "AND COALESCE(rarity, '') != ''", (prefix + "-%",))
+        self.assertEqual(s["rarity_total"], len(rows))
+        before = ydb.set_missing_rarities(self.db, prefix)
+        self.assertEqual(len(before), s["rarity_total"] - s["rarity_owned"])
+        self.assertEqual([i["codes"][0] for i in before],
+                         sorted(i["codes"][0] for i in before))
+        target = before[0]
+        code = target["codes"][0]
+        # Druck ohne Seltenheit und Druck eines anderen Sets zaehlen nicht.
+        ydb.add_to_collection(self.db, target["card_id"], 1, set_code=code)
+        ydb.add_to_collection(self.db, target["card_id"], 1, set_code="ZZZZ-EN001",
+                              rarity=target["rarity"])
+        keys = lambda items: {(i["card_id"], i["rarity"]) for i in items}
+        self.assertIn((target["card_id"], target["rarity"]),
+                      keys(ydb.set_missing_rarities(self.db, prefix)))
+        # DE-Druck desselben Sets in genau der Seltenheit -> erledigt.
+        ydb.add_to_collection(self.db, target["card_id"], 1,
+                              set_code=ydb.localize_set_code(code, "DE"),
+                              language="DE", rarity=target["rarity"])
+        after = ydb.set_missing_rarities(self.db, prefix)
+        self.assertEqual(keys(before) - keys(after), {(target["card_id"], target["rarity"])})
+        rest = [i for i in after if i["card_id"] == target["card_id"]]
+        for i in rest:
+            self.assertEqual(i["have"], [target["rarity"]])
+            self.assertEqual(i["owned"], target["owned"] + 3)   # alle Drucke
+        overview = {x["prefix"]: x for x in ydb.collection_set_overview(self.db)}[prefix]
+        self.assertEqual(overview["rarity_owned"], s["rarity_owned"] + 1)
+        text = ydb.export_set_missing_text(self.db, prefix, by_rarity=True)
+        self.assertIn(f"{len(after)} Druck(e) fehlen", text)
+        csv_lines = ydb.export_set_missing_csv(self.db, prefix, by_rarity=True).strip().splitlines()
+        self.assertEqual(csv_lines[0].split(";")[4], "Seltenheit")
+        self.assertEqual(len(csv_lines), len(after) + 1)
+        self.assertEqual(ydb.set_missing_rarities(self.db, ""), [])
+
+
 class CollectionCsvImportTests(CardIdsTestCase):
     def _stats(self):
         return [(c["card_id"], sorted((p["set_code"] or "", p["language"] or "",

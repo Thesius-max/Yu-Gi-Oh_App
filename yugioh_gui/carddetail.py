@@ -88,11 +88,13 @@ class CardSearchDialog(QDialog):
 # Detailansicht (rechte Spalte)
 # ---------------------------------------------------------------------------
 
-def _format_card_stats(card, set_count: int | None = None) -> str:
+def _format_card_stats(card, set_count: int | None = None,
+                       ban: str | None = None) -> str:
     """Kartendaten in der Reihenfolge der Karte, eine Zeile je Bereich:
     Eigenschaft + Stufe/Rang, Typzeile, ATK/DEF bzw. ATK/LINK mit Pfeilen,
     Pendelskala, Kartennummer (+ Anzahl Sets) und Archetyp. Zauber/Fallen:
-    Kartentyp mit Symbol. Geteilt von DetailPanel und CardDetailDialog."""
+    Kartentyp mit Symbol. Mit 'ban' (TCG-Status) zuletzt die Banlisten-
+    Zeile. Geteilt von DetailPanel und CardDetailDialog."""
     lines = []
     if is_monster(card):
         # Link-Monster tragen keine Sterne; ihr Linkwert steht unten bei ATK.
@@ -122,6 +124,8 @@ def _format_card_stats(card, set_count: int | None = None) -> str:
     if card["archetype"]:
         foot.append(f"Archetyp: {card['archetype']}")
     lines.append("  ·  ".join(foot))
+    if ban in ydb.BAN_LIMITS:
+        lines.append(f"{ydb.BAN_MARK[ban]} TCG-Banliste: {ydb.ban_label(ban)}")
     return "\n".join(lines)
 
 
@@ -606,7 +610,8 @@ class DetailPanel(_CardHelpMixin, CardImageView, QWidget):
         self.current_id = card["id"]
         self.name.setText(card["name_de"] or card["name"])
         self.stats.setText(
-            _format_card_stats(card, self.repo.set_count(card["id"])))
+            _format_card_stats(card, self.repo.set_count(card["id"]),
+                               ydb.card_ban_status(self.repo.db_path, card["id"])))
         self.text.setPlainText(card["desc_de"] or card["description"] or "")
 
         self._load_image(card["id"])
@@ -745,7 +750,9 @@ class CardDetailDialog(_CardHelpMixin, CardImageView, QDialog):
         title = card["name_de"] or card["name"]
         self.setWindowTitle(title)
         self.name.setText(title)
-        self.stats.setText(_format_card_stats(card, self.repo.set_count(card_id)))
+        self.stats.setText(_format_card_stats(
+            card, self.repo.set_count(card_id),
+            ydb.card_ban_status(self.repo.db_path, card_id)))
         self.text.setPlainText(card["desc_de"] or card["description"] or "")
         self._update_rulings_btn()
         self._load_image(card_id)

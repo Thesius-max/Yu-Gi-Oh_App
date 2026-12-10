@@ -122,6 +122,44 @@ class DeckViewTests(_ViewTestCase):
             view.select_deck(deck)
         return view
 
+    def test_banlist_marks_and_status(self):
+        deck = self.own_deck()
+        main = ydb.deck_cards(self.db, deck, "main")
+        card = main[0]["card_id"]
+        self.set_banlist({card: "Forbidden"})
+        view = self._view(deck)
+        item = next(view.panels["main"].list.item(i)
+                    for i in range(view.panels["main"].list.count())
+                    if view.panels["main"].list.item(i).data(Qt.ItemDataRole.UserRole) == card)
+        self.assertIn(ydb.BAN_MARK["Forbidden"], item.text())
+        self.assertIn("TCG-Banliste: Verboten (0)", item.toolTip())
+        self.assertIn(f"✗ {main[0]['name']}: verboten (TCG)", view.status.text())
+
+    def test_banlist_dialog(self):
+        from yugioh_gui.deck_dialogs import BanlistDialog
+        dlg = self.track(BanlistDialog(self.repo))
+        self.assertEqual(dlg.table.rowCount(), 0)
+        self.assertIn("Noch keine Banliste", dlg.info.text())
+        self.assertFalse(dlg.update_btn.isEnabled())               # ohne Callback
+        deck = self.own_deck()
+        in_deck = ydb.deck_cards(self.db, deck, "main")[0]["card_id"]
+        other = self.unowned_ids(1)[0]
+        self.set_banlist({in_deck: "Limited", other: "Forbidden"})
+        calls = []
+        dlg = self.track(BanlistDialog(self.repo, on_update=lambda: calls.append(1)))
+        self.assertEqual(dlg.visible_ids(), [other, in_deck])       # verboten zuerst
+        self.assertIn("Stand: abgerufen am", dlg.info.text())
+        dlg.status_cb.setCurrentIndex(dlg.status_cb.findData("decks"))
+        self.assertEqual(dlg.visible_ids(), [in_deck])
+        dlg.status_cb.setCurrentIndex(dlg.status_cb.findData("Forbidden"))
+        self.assertEqual(dlg.visible_ids(), [other])
+        dlg.status_cb.setCurrentIndex(0)
+        name = dlg.table.item(1, 1).text()
+        dlg.filter.setText(name[:6].upper())
+        self.assertIn(in_deck, dlg.visible_ids())
+        dlg.update_btn.click()
+        self.assertEqual(calls, [1])
+
     def test_empty_views_show_hints(self):
         deck = ydb.create_deck(self.db, "AAA Leer")
         view = self._view(deck)
@@ -975,6 +1013,39 @@ class CollectionViewTests(_ViewTestCase):
         dlg.export_btn.click()
         with open(path + ".csv", encoding="utf-8-sig") as fh:
             self.assertEqual(len(fh.read().strip().splitlines()), len(missing) + 1)
+        # Umschalten auf fehlende Seltenheiten.
+        rar = ydb.set_missing_rarities(self.db, prefix)
+        dlg.mode_cb.setCurrentIndex(1)
+        self.assertEqual(dlg.windowTitle(), f"Fehlende Seltenheiten — {prefix}")
+        self.assertEqual(dlg.table.columnCount(), 4)
+        self.assertEqual(dlg.table.rowCount(), len(rar))
+        self.assertEqual(dlg.table.item(0, 2).text(), rar[0]["rarity"])
+        # Zwei Seltenheiten derselben Karte -> Ziel Bestand + 2, Notiz mit beiden.
+        card = next(cid for cid in {i["card_id"] for i in rar}
+                    if sum(i["card_id"] == cid for i in rar) >= 2)
+        rows = [r for r, i in enumerate(rar) if i["card_id"] == card][:2]
+        dlg.table.clearSelection()
+        for r in rows:
+            dlg.table.selectionModel().select(
+                dlg.table.model().index(r, 0),
+                dlg.table.selectionModel().SelectionFlag.Select
+                | dlg.table.selectionModel().SelectionFlag.Rows)
+        self.assertEqual(dlg.add_to_wishlist(), 1)
+        wish = {w["card_id"]: w for w in ydb.list_wishlist(self.db)}[card]
+        self.assertEqual(wish["quantity"], rar[rows[0]]["owned"] + 2)
+        self.assertIn(f"{prefix}: {rar[rows[0]]['rarity']}, {rar[rows[1]]['rarity']}",
+                      wish["notes"])
+        path = os.path.join(self._dir, "fehlend_rar")
+        self.ui.save_paths.append((path, "CSV für Excel (*.csv)"))
+        dlg.export_btn.click()
+        with open(path + ".csv", encoding="utf-8-sig") as fh:
+            self.assertEqual(len(fh.read().strip().splitlines()), len(rar) + 1)
+        seen.clear()
+        overview.open_missing(row, by_rarity=True)
+        self.assertEqual(seen, [len(rar)])
+        col = overview.COLUMNS.index("Seltenheiten")
+        self.assertEqual(overview.table.item(row, col).text(),
+                         f"{sets[0]['rarity_owned']}/{sets[0]['rarity_total']}")
 
     def test_import_csv_add_and_replace(self):
         from yugioh_gui.collection import IMPORT_BACKUP_SUFFIX
@@ -1139,6 +1210,17 @@ class CollectionViewTests(_ViewTestCase):
         self.assertEqual(g.total(), 2)
         g.spins[0][1].setValue(3)
         self.assertIn("1 mehr als übrig", g.note.text())
+
+    def test_shopping_list_opens_with_current_deck(self):
+        from yugioh_gui.deck import DeckView
+        view = self.track(DeckView(self.repo))
+        deck = self.own_deck("RDA-Mitsu")
+        view.select_deck(deck)
+        self.assertEqual(view.deck_id, deck)
+        seen = []
+        self.ui.dialogs["ShoppingListDialog"] = lambda d: seen.append(d.deck_cb.currentData()) or 0
+        view._open_shopping_list()
+        self.assertEqual(seen, [deck])
 
     def test_shopping_list_deck_filter(self):
         from yugioh_gui.deck_dialogs import ShoppingListDialog

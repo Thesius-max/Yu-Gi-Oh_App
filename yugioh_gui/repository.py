@@ -45,7 +45,16 @@ TRAIT_SQL = {
     "toon": "c.type LIKE '%Toon%'",
 }
 _OWNED_SQL = (f"{ydb.owned_sql('c.id')} AS owned, "
-              "(SELECT w.quantity FROM wishlist w WHERE w.card_id = c.id) AS wish")
+              "(SELECT w.quantity FROM wishlist w WHERE w.card_id = c.id) AS wish, "
+              "(SELECT b.status FROM card_banlist b WHERE b.card_id = c.id "
+              f"AND b.format = '{ydb.BANLIST_FORMAT}') AS ban")
+
+# Banlisten-Filter der Suche (banlist): Status der TCG-Liste oder 'any'.
+_BAN_EXISTS = ("EXISTS (SELECT 1 FROM card_banlist b WHERE b.card_id = c.id "
+               f"AND b.format = '{ydb.BANLIST_FORMAT}'")
+BANLIST_SQL = {"any": _BAN_EXISTS + ")"}
+BANLIST_SQL.update({status: f"{_BAN_EXISTS} AND b.status = '{status}')"
+                    for status in ydb.BAN_STATUS_ORDER})
 
 # Besitz-Filter der Suche (ownership): Schluessel -> SQL-Bedingung.
 # 'free' = frei verfuegbar wie in der Sammlung und der Ueberschussliste:
@@ -140,6 +149,7 @@ class CardRepository:
         wording: str | None = None,
         only_collection: bool = False,
         ownership: str | None = None,
+        banlist: str | None = None,
         limit: int = 300,
     ) -> list:
         """Kartensuche nach dem Aufbau der Karte. Text: Name/Kartentext
@@ -150,8 +160,10 @@ class CardRepository:
         alle Filter untereinander UND; None/leer = egal. 'wording' setzt
         ensure_wording_flags voraus. 'ownership' (OWNERSHIP_SQL: owned,
         not_owned, free, wish) filtert nach Besitz; only_collection ist der
-        alte Kurzweg fuer 'owned'. Jede Zeile traegt 'owned' (Bestand) und
-        'wish' (Ziel-Menge auf der Wunschliste oder None)."""
+        alte Kurzweg fuer 'owned'. 'banlist' (BANLIST_SQL: Forbidden,
+        Limited, Semi-Limited oder any) filtert nach der TCG-Banliste. Jede
+        Zeile traegt 'owned' (Bestand), 'wish' (Ziel-Menge auf der
+        Wunschliste oder None) und 'ban' (TCG-Status oder None)."""
         clauses: list[str] = []
         params: list = []
         order_params: list = []       # Parameter im ORDER BY (nach den Filtern)
@@ -217,6 +229,8 @@ class CardRepository:
             ownership = "owned"
         if ownership in OWNERSHIP_SQL:
             clauses.append(OWNERSHIP_SQL[ownership])
+        if banlist in BANLIST_SQL:
+            clauses.append(BANLIST_SQL[banlist])
 
         params += order_params
         sql = base + "".join(" AND " + c for c in clauses) + order

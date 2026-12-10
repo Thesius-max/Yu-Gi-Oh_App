@@ -17,7 +17,7 @@ import sqlite3
 from typing import Optional
 
 from .cards import card_class_sql, collection_class
-from .schema import _conn, _like_contains, free_sql, name_sort_key
+from .schema import _conn, _like_contains, free_sql, name_sort_key, owned_sql
 
 
 # ---------------------------------------------------------------------------
@@ -573,33 +573,50 @@ def collection_set_overview(db_path: str) -> list[dict]:
     im Set (Kartendaten), 'owned' davon in der Sammlung (beliebiger Druck),
     'owned_print' davon mit einem eigenen Druck genau dieses Sets (Abgleich
     ueber das Kuerzel, so passen DE- und EN-Codes) und 'pct' = owned/total.
-    Sortiert nach Anteil absteigend, dann Set-Name."""
+    Dazu je Set 'rarity_total' (Paare Karte + Seltenheit laut Kartendaten)
+    und 'rarity_owned' (davon mit eigenem Druck dieses Sets in genau der
+    Seltenheit). Sortiert nach Anteil absteigend, dann Set-Name."""
     with _conn(db_path) as conn:
         rows = conn.execute(
             """WITH cs AS (
                    SELECT UPPER(substr(set_code, 1, instr(set_code, '-') - 1))
-                              AS prefix, card_id, set_name
+                              AS prefix, card_id, set_name,
+                          NULLIF(rarity, '') AS rarity
                    FROM card_sets WHERE instr(set_code, '-') > 1),
                owned AS (SELECT DISTINCT card_id FROM collection),
                prints AS (
                    SELECT DISTINCT card_id,
                           UPPER(substr(set_code, 1, instr(set_code, '-') - 1))
                               AS prefix
-                   FROM collection WHERE instr(set_code, '-') > 1)
+                   FROM collection WHERE instr(set_code, '-') > 1),
+               own_rar AS (
+                   SELECT DISTINCT card_id,
+                          UPPER(substr(set_code, 1, instr(set_code, '-') - 1))
+                              AS prefix, rarity
+                   FROM collection
+                   WHERE instr(set_code, '-') > 1 AND COALESCE(rarity, '') != '')
                SELECT cs.prefix, MIN(cs.set_name) AS name,
                       COUNT(DISTINCT cs.card_id) AS total,
                       COUNT(DISTINCT o.card_id) AS owned,
-                      COUNT(DISTINCT p.card_id) AS owned_print
+                      COUNT(DISTINCT p.card_id) AS owned_print,
+                      COUNT(DISTINCT cs.card_id || '|' || cs.rarity) AS rarity_total,
+                      COUNT(DISTINCT CASE WHEN r.card_id IS NOT NULL
+                                     THEN cs.card_id || '|' || cs.rarity END)
+                          AS rarity_owned
                FROM cs
                LEFT JOIN owned o ON o.card_id = cs.card_id
                LEFT JOIN prints p ON p.card_id = cs.card_id
                                  AND p.prefix = cs.prefix
+               LEFT JOIN own_rar r ON r.card_id = cs.card_id
+                                  AND r.prefix = cs.prefix
+                                  AND r.rarity = cs.rarity
                GROUP BY cs.prefix
                HAVING COUNT(DISTINCT o.card_id) > 0"""
         ).fetchall()
     out = [{"prefix": r["prefix"], "name": html.unescape(r["name"] or ""),
             "total": r["total"], "owned": r["owned"],
             "owned_print": r["owned_print"],
+            "rarity_total": r["rarity_total"], "rarity_owned": r["rarity_owned"],
             "pct": r["owned"] / r["total"] if r["total"] else 0.0}
            for r in rows]
     # Bei gleichem Anteil die groesseren Sets zuerst (sonst fuehren
@@ -641,4 +658,54 @@ def set_missing_cards(db_path: str, prefix: str) -> list[dict]:
         c["rarities"].sort(key=str.casefold)
     out.sort(key=lambda c: (c["codes"][0] if c["codes"] else "",
                             name_sort_key(c["name"]), c["name"]))
+    return out
+
+
+def set_missing_rarities(db_path: str, prefix: str) -> list[dict]:
+    """Seltenheiten eines Sets (Kuerzel wie RA01), die dir als Druck dieses
+    Sets fehlen: je Paar Karte + Seltenheit aus den Kartendaten, zu dem es
+    keinen eigenen Druck mit diesem Kuerzel und genau dieser Seltenheit gibt
+    (Drucke ohne erfasste Seltenheit zaehlen nicht). Je Eintrag 'card_id',
+    'name', 'name_en', 'rarity', 'codes' (Set-Nummern, englisch), 'owned'
+    (Kopien der Karte insgesamt, beliebiger Druck) und 'have' (eigene
+    Seltenheiten dieser Karte im Set). Sortiert nach Set-Nummer, Name,
+    Seltenheit."""
+    prefix = (prefix or "").strip().rstrip("-").upper()
+    if not prefix:
+        return []
+    with _conn(db_path) as conn:
+        rows = conn.execute(
+            f"""SELECT cs.card_id, cs.set_code, cs.rarity,
+                       COALESCE(c.name_de, c.name) AS name, c.name AS name_en,
+                       {owned_sql("cs.card_id")} AS owned
+                FROM card_sets cs JOIN cards c ON c.id = cs.card_id
+                WHERE UPPER(cs.set_code) LIKE ? AND COALESCE(cs.rarity, '') != ''""",
+            (prefix + "-%",),
+        ).fetchall()
+        have_rows = conn.execute(
+            """SELECT DISTINCT card_id, rarity FROM collection
+               WHERE UPPER(set_code) LIKE ? AND COALESCE(rarity, '') != ''""",
+            (prefix + "-%",),
+        ).fetchall()
+    have: dict[int, set[str]] = {}
+    for r in have_rows:
+        have.setdefault(r["card_id"], set()).add(r["rarity"])
+    owned_keys = {(cid, x.casefold()) for cid, xs in have.items() for x in xs}
+    items: dict[tuple[int, str], dict] = {}
+    for r in rows:
+        key = (r["card_id"], r["rarity"].casefold())
+        if key in owned_keys:
+            continue
+        item = items.setdefault(key, {
+            "card_id": r["card_id"], "name": r["name"], "name_en": r["name_en"],
+            "rarity": r["rarity"], "codes": [], "owned": r["owned"],
+            "have": sorted(have.get(r["card_id"], ()), key=str.casefold)})
+        if r["set_code"] and r["set_code"] not in item["codes"]:
+            item["codes"].append(r["set_code"])
+    out = list(items.values())
+    for i in out:
+        i["codes"].sort()
+    out.sort(key=lambda i: (i["codes"][0] if i["codes"] else "",
+                            name_sort_key(i["name"]), i["name"],
+                            i["rarity"].casefold()))
     return out

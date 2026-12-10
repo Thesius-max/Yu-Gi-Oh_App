@@ -22,9 +22,11 @@ der Module (Importe strikt einbahnig, keine Zyklen):
                automatische Sicherung
     collection_import -- Sammlung aus CSV einlesen
     wishlist -- Wunschliste, Ueberschuss-/Tauschliste
+    banlist -- TCG-Banliste (Status je Karte, Deck-Pruefung)
 """
 
 from .schema import *  # noqa: F401,F403
+from .banlist import *  # noqa: F401,F403
 from .api import *  # noqa: F401,F403
 from .updates import *  # noqa: F401,F403
 from .cards import *  # noqa: F401,F403

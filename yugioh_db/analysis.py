@@ -16,6 +16,7 @@ import random
 import sqlite3
 from typing import Iterable, Optional
 
+from .banlist import ban_limit, banlist_status
 from .combos import COMBO_ROLES, deck_role_summary
 from .decks import MAX_COPIES, deck_counts
 from .schema import _conn, name_sort_key
@@ -127,7 +128,9 @@ def deck_what_if(
     verduennt das Deck (Nenner waechst), -1 verdichtet es. Brick ist
     1 - Starter (rechnet der Aufrufer). 'plus' ist None, wenn die Karte
     ueber alle Zonen (inkl. Side) schon am 3-Kopien-Limit liegt
-    (MAX_COPIES) -- wie add_card_to_deck es erzwingt.
+    (MAX_COPIES) -- wie add_card_to_deck es erzwingt -- oder an der Grenze
+    der TCG-Banliste (limitiert 1, semi-limitiert 2): +1 waere dort kein
+    legaler Rat.
 
     Rueckgabe: {'deck_size', 'base': {hand: {'starter', 'handtrap'}},
     'cards': [{'card_id', 'name', 'copies', 'roles',
@@ -160,10 +163,12 @@ def deck_what_if(
                 "WHERE deck_id = ? GROUP BY card_id", (deck_id,)
             )
         }
+    bans = banlist_status(db_path)
     cards = []
     for c in deck_main_cards(db_path, deck_id):
         plus = None
-        if totals.get(c["card_id"], c["copies"]) < MAX_COPIES:
+        cap = min(MAX_COPIES, ban_limit(bans.get(c["card_id"])))
+        if totals.get(c["card_id"], c["copies"]) < cap:
             plus = metrics(size + 1, shifted(c["roles"], +1))
         minus = metrics(size - 1, shifted(c["roles"], -1))
         cards.append({
