@@ -6,6 +6,7 @@ Referenz-Decks (kind='reference', Meta-Korpus) binden keinen Bestand.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Optional
 
@@ -717,66 +718,299 @@ def import_deck_ydk(
     """
     unreadable: list[str] = []
     zones = parse_ydk(text, unreadable)
-    report: dict = {
-        "imported": {"main": 0, "extra": 0, "side": 0},
-        "unknown": [], "capped": [], "moved": [], "unreadable": unreadable,
-    }
+    report = _empty_import_report()
+    report["unreadable"] = unreadable
     with _conn(db_path) as conn:
-        # Kopien je (zone, card_id) zaehlen; Zone ggf. korrigieren.
-        counts: dict[tuple[str, int], int] = {}
-        cards: dict[int, sqlite3.Row] = {}
-        for zone, ids in zones.items():
-            for cid in ids:
-                if cid not in cards:
-                    row = conn.execute(
-                        "SELECT COALESCE(name_de, name) AS name, type, "
-                        "frame_type FROM cards WHERE id = ?",
-                        (cid,),
-                    ).fetchone()
-                    cards[cid] = row
-                card = cards[cid]
-                if card is None:
-                    if cid not in report["unknown"]:
-                        report["unknown"].append(cid)
-                    continue
-                target = zone
-                if zone != "side":
-                    natural = deck_zone_for(card["frame_type"], card["type"])
-                    if natural != zone:
-                        target = natural
-                        if card["name"] not in report["moved"]:
-                            report["moved"].append(card["name"])
-                counts[(target, cid)] = counts.get((target, cid), 0) + 1
+        deck_id = _import_zones(conn, name, zones, report, kind, source,
+                                format_date)
+        return (deck_id, report)
 
-        # 3-Kopien-Grenze ueber alle Zonen zusammen durchsetzen.
-        totals: dict[int, int] = {}
-        for (zone, cid), n in sorted(counts.items()):
-            have = totals.get(cid, 0)
-            keep = min(n, max(0, MAX_COPIES - have))
-            totals[cid] = have + keep
-            if keep < n and cards[cid]["name"] not in report["capped"]:
-                report["capped"].append(cards[cid]["name"])
-            counts[(zone, cid)] = keep
 
-        if not any(n > 0 for n in counts.values()):
-            return (None, report)
+def _empty_import_report() -> dict:
+    return {
+        "imported": {"main": 0, "extra": 0, "side": 0},
+        "unknown": [], "capped": [], "moved": [], "unreadable": [],
+    }
 
-        cur = conn.execute(
-            "INSERT INTO decks (name, kind, source, format_date) "
-            "VALUES (?,?,?,?)",
-            (name, kind, source, format_date),
-        )
-        deck_id = cur.lastrowid
-        for (zone, cid), n in counts.items():
-            if n <= 0:
+
+def _import_zones(
+    conn: sqlite3.Connection, name: str, zones: dict[str, list[int]],
+    report: dict, kind: Optional[str] = None, source: Optional[str] = None,
+    format_date: Optional[str] = None,
+) -> Optional[int]:
+    """Gemeinsamer Kern von .ydk- und Listen-Import: legt aus
+    {zone: [card_id je Kopie]} ein Deck an (3-Kopien-Grenze, Main/Extra nach
+    Kartentyp korrigiert) und fuellt 'report'. None = keine Karte, kein Deck."""
+    # Kopien je (zone, card_id) zaehlen; Zone ggf. korrigieren.
+    counts: dict[tuple[str, int], int] = {}
+    cards: dict[int, sqlite3.Row] = {}
+    for zone, ids in zones.items():
+        for cid in ids:
+            if cid not in cards:
+                row = conn.execute(
+                    "SELECT COALESCE(name_de, name) AS name, type, "
+                    "frame_type FROM cards WHERE id = ?",
+                    (cid,),
+                ).fetchone()
+                cards[cid] = row
+            card = cards[cid]
+            if card is None:
+                if cid not in report["unknown"]:
+                    report["unknown"].append(cid)
                 continue
-            conn.execute(
-                "INSERT INTO deck_cards (deck_id, card_id, zone, quantity) "
-                "VALUES (?,?,?,?)",
-                (deck_id, cid, zone, n),
-            )
-            report["imported"][zone] += n
-        conn.commit()
+            target = zone
+            if zone != "side":
+                natural = deck_zone_for(card["frame_type"], card["type"])
+                if natural != zone:
+                    target = natural
+                    if card["name"] not in report["moved"]:
+                        report["moved"].append(card["name"])
+            counts[(target, cid)] = counts.get((target, cid), 0) + 1
+
+    # 3-Kopien-Grenze ueber alle Zonen zusammen durchsetzen.
+    totals: dict[int, int] = {}
+    for (zone, cid), n in sorted(counts.items()):
+        have = totals.get(cid, 0)
+        keep = min(n, max(0, MAX_COPIES - have))
+        totals[cid] = have + keep
+        if keep < n and cards[cid]["name"] not in report["capped"]:
+            report["capped"].append(cards[cid]["name"])
+        counts[(zone, cid)] = keep
+
+    if not any(n > 0 for n in counts.values()):
+        return None
+
+    cur = conn.execute(
+        "INSERT INTO decks (name, kind, source, format_date) "
+        "VALUES (?,?,?,?)",
+        (name, kind, source, format_date),
+    )
+    deck_id = cur.lastrowid
+    for (zone, cid), n in counts.items():
+        if n <= 0:
+            continue
+        conn.execute(
+            "INSERT INTO deck_cards (deck_id, card_id, zone, quantity) "
+            "VALUES (?,?,?,?)",
+            (deck_id, cid, zone, n),
+        )
+        report["imported"][zone] += n
+    conn.commit()
+    return deck_id
+
+
+# ---------------------------------------------------------------------------
+# Deck-Import aus Decklisten (.txt/.md, Text aus .pdf)
+# ---------------------------------------------------------------------------
+# Liest die eigenen Deck-Exporte (.txt/.pdf/.md) und schlichte fremde Listen
+# ("3x Name", "3 Name", "Name x3", Abschnitte Main/Extra/Side). Karten werden
+# ueber den Namen (deutsch oder englisch, Gross/klein, Umlaute, Anfuehrungs-
+# zeichen egal) oder den Passcode gefunden. Main/Extra korrigiert der Kern
+# nach Kartentyp; ohne Abschnitte landet alles im Deck (Main/Extra auto).
+
+_ZONE_WORDS = {
+    "main": "main", "main deck": "main", "maindeck": "main", "deck": "main",
+    "hauptdeck": "main", "monster": "main", "monsters": "main",
+    "zauber": "main", "zauberkarten": "main", "spell": "main",
+    "spells": "main", "falle": "main", "fallen": "main",
+    "fallenkarten": "main", "trap": "main", "traps": "main",
+    "extra": "extra", "extra deck": "extra", "extradeck": "extra",
+    "side": "side", "side deck": "side", "sidedeck": "side",
+}
+# Ueberschriften, ab denen keine Deckliste mehr folgt (Exporte haengen dort
+# Notizen, Side-Plaene, Rollen und Kombo-Bausteine an -- alle mit "2x Name").
+_STOP_HEADINGS = (
+    "notiz", "notes", "side-pl", "side pl", "konsistenz", "consistency",
+    "kombo", "combo", "rollen", "roles",
+)
+_QTY_FIRST = re.compile(r"^(\d{1,2})\s*[x×]\s+(.+)$", re.IGNORECASE)
+_QTY_LAST = re.compile(r"^(.+?)\s+[x×]\s*(\d{1,2})$", re.IGNORECASE)
+_QTY_BARE = re.compile(r"^(\d{1,2})\s+(.+)$")
+_MD_ESCAPE = re.compile(r"\\([\\`<>*_\[\]()#+.!-])")
+_QUOTES = str.maketrans({
+    "„": '"', "“": '"', "”": '"', "‟": '"', "«": '"', "»": '"',
+    "‚": "'", "‘": "'", "’": "'", "`": "'", "´": "'",
+    "–": "-", "—": "-", "‐": "-", "‑": "-", "\u00a0": " ",
+})
+# Marken aus der App (Banliste, Wunschliste), die mitkopiert sein koennen.
+_NAME_MARKS = "★☆⛔①②"
+
+
+def _list_name_key(name: str) -> str:
+    """Abgleich-Schluessel fuer Kartennamen aus Listen (siehe name_sort_key,
+    dazu einheitliche Anfuehrungszeichen/Striche und Leerraum)."""
+    return " ".join(name_sort_key(name.translate(_QUOTES)).split())
+
+
+def _heading(line: str) -> Optional[str]:
+    """Titel einer markierten Ueberschrift ('## X', '== X ==', '**X**')
+    oder None."""
+    if line.startswith("#"):
+        return line.lstrip("#").strip()
+    if line.startswith("==") and line.rstrip("=").strip():
+        return line.strip("=").strip()
+    if len(line) > 4 and line.startswith("**") and line.endswith("**"):
+        return line.strip("*").strip()
+    return None
+
+
+def _zone_of(title: str) -> Optional[str]:
+    """Deck-Zone einer Ueberschrift ('Main Deck (40)', 'Extra:') oder None."""
+    t = re.sub(r"\(.*?\)|\[.*?\]", " ", title.casefold())
+    t = re.sub(r"[\d:\-–—]+", " ", t)
+    return _ZONE_WORDS.get(" ".join(t.split()))
+
+
+def _strip_entry(line: str) -> str:
+    """Aufzaehlungszeichen, Hervorhebung und Markdown-Escapes entfernen."""
+    s = line.strip()
+    s = re.sub(r"^(?:[-*•+]\s+|\d+[.)]\s+(?=\d))", "", s)
+    s = s.replace("**", "").replace("__", "")
+    return _MD_ESCAPE.sub(r"\1", s).strip()
+
+
+def _parse_entry(line: str, strict: bool) -> Optional[tuple[int, str, bool]]:
+    """(Anzahl, Name, explizit) einer Listenzeile oder None. strict (eigene
+    Exporte) nimmt nur 'Nx Name' -- sonst saehen umbrochene Effekttexte
+    ('2 Stufe-4-Monster') im PDF wie Eintraege aus."""
+    m = _QTY_FIRST.match(line)
+    if m:
+        return (int(m.group(1)), m.group(2).strip(), True)
+    if strict:
+        return None
+    m = _QTY_LAST.match(line)
+    if m:
+        return (int(m.group(2)), m.group(1).strip(), True)
+    m = _QTY_BARE.match(line)
+    if m:
+        return (int(m.group(1)), m.group(2).strip(), False)
+    return None
+
+
+def parse_deck_list(text: str) -> dict[str, list[tuple[int, str, bool]]]:
+    """Zerlegt eine Deckliste in {'main'|'extra'|'side': [(Anzahl, Name,
+    explizit), ...]}. explizit = Menge mit 'x' notiert ('3x Name'/'Name x3');
+    die blosse Form '3 Name' gilt nur, wenn der Name eine Karte trifft.
+    Code-Bloecke, Effekt-/Typzeilen der Exporte und alles ab Notizen,
+    Side-Plaenen, Konsistenz oder Kombo-Linien werden ignoriert."""
+    lines = text.lstrip("\ufeff").splitlines()
+    # Eigene Exporte (Typ-Zeile je Karte): nur 'Nx Name' gilt als Eintrag.
+    strict = any(
+        _strip_entry(ln).startswith("Typ: ") for ln in lines
+    )
+    zones: dict[str, list[tuple[int, str, bool]]] = {
+        "main": [], "extra": [], "side": [],
+    }
+    current: Optional[str] = "main"
+    stopped = False
+    fence: Optional[str] = None
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if fence is not None:
+            if line.startswith(fence):
+                fence = None
+            continue
+        if line.startswith(("```", "~~~")):
+            fence = line[:3]
+            continue
+        title = _heading(line)
+        if title is not None:
+            entry = _parse_entry(_strip_entry(title), strict)
+            if entry is None:
+                zone = _zone_of(title)
+                if zone is not None and not stopped:
+                    current = zone
+                elif title.casefold().startswith(_STOP_HEADINGS):
+                    current = None
+                    # In eigenen Exporten folgen danach nur noch Notizen und
+                    # Kombo-Linien -- auch deren "## Main"-Zeilen zaehlen nicht.
+                    stopped = strict
+                continue
+            line = title
+        elif not strict:
+            # Fremde Listen: auch unmarkierte Zeilen wie "Extra Deck:".
+            zone = _zone_of(line.rstrip(":")) if len(line) < 40 else None
+            if zone is not None and not _QTY_FIRST.match(line):
+                current = zone
+                continue
+        if current is None:
+            continue
+        entry = _parse_entry(_strip_entry(line), strict)
+        if entry is not None and entry[0] > 0:
+            name = entry[1].strip(_NAME_MARKS + " ")
+            if name:
+                zones[current].append((entry[0], name, entry[2]))
+    return zones
+
+
+def deck_list_title(text: str) -> Optional[str]:
+    """Deckname aus einer Liste ('Deck: X' bzw. '# Deck: X' der eigenen
+    Exporte) oder None."""
+    for raw in text.lstrip("\ufeff").splitlines()[:5]:
+        line = raw.strip().lstrip("#").strip()
+        if line.casefold().startswith("deck:"):
+            return line[5:].strip() or None
+    return None
+
+
+def _card_name_index(conn: sqlite3.Connection) -> dict[str, int]:
+    """Schluessel (_list_name_key) -> card_id ueber deutsche und englische
+    Namen; bei Gleichstand gewinnt die kleinere ID."""
+    index: dict[str, int] = {}
+    for r in conn.execute(
+        "SELECT id, name, name_de FROM cards ORDER BY id DESC"
+    ):
+        for n in (r["name_de"], r["name"]):
+            if n:
+                index[_list_name_key(n)] = r["id"]
+    return index
+
+
+def _resolve_list_name(
+    index: dict[str, int], name: str, ids: set[int],
+) -> Optional[int]:
+    if name.isascii() and name.isdigit():
+        return int(name) if int(name) in ids else None
+    cid = index.get(_list_name_key(name))
+    if cid is None:
+        # Anhaengsel wie "(Limitiert)" oder "[Starter]" probeweise weglassen.
+        short = re.sub(r"\s*(\([^()]*\)|\[[^\[\]]*\])\s*$", "", name)
+        if short != name and short:
+            cid = index.get(_list_name_key(short))
+    return cid
+
+
+def import_deck_list(
+    db_path: str, name: str, text: str,
+) -> tuple[Optional[int], dict]:
+    """Legt aus einer Deckliste (.txt/.md, Text eines PDFs -- auch den
+    eigenen Deck-Exporten) ein neues eigenes Deck an. Bericht wie
+    import_deck_ydk; 'unknown' enthaelt hier nicht gefundene Kartennamen
+    aus "3x Name"-Zeilen, 'unreadable' die aus blossen "3 Name"-Zeilen."""
+    parsed = parse_deck_list(text)
+    report = _empty_import_report()
+    zones: dict[str, list[int]] = {"main": [], "extra": [], "side": []}
+    with _conn(db_path) as conn:
+        index = _card_name_index(conn)
+        ids = set(index.values())
+        for zone, entries in parsed.items():
+            for qty, card_name, explicit in entries:
+                cid = _resolve_list_name(index, card_name, ids)
+                if cid is None and not explicit:
+                    # "7 Colored Fish": die Ziffer gehoert zum Namen.
+                    cid = _resolve_list_name(index, f"{qty} {card_name}", ids)
+                    qty = 1
+                if cid is None:
+                    # "3x Name" ist sicher ein Eintrag; "3 Name" kann auch
+                    # Fliesstext sein und landet bei den unlesbaren Zeilen.
+                    bucket = report["unknown" if explicit else "unreadable"]
+                    if card_name not in bucket:
+                        bucket.append(card_name)
+                    continue
+                zones[zone].extend([cid] * qty)
+        deck_id = _import_zones(conn, name, zones, report)
         return (deck_id, report)
 
 

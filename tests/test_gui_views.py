@@ -15,7 +15,7 @@ import unittest
 
 import yugioh_db as ydb
 
-from tests._support import HAS_QT, QtTestCase
+from tests._support import HAS_QT, QtTestCase, write_simple_pdf
 
 if HAS_QT:
     from PySide6.QtCore import QPoint, Qt
@@ -681,6 +681,50 @@ class DeckViewTests(_ViewTestCase):
         self.assertEqual(ydb.deck_counts(self.db, view.deck_id), ydb.deck_counts(self.db, source))
         self.assertEqual(self.ui.titles(), ["Deck importiert"])      # 'kaputt' gemeldet
         self.assertIn("Nicht lesbare Zeilen (übersprungen): kaputt", self.ui.last_text())
+
+    def test_import_deck_from_markdown_export(self):
+        view = self._view()
+        source = self.own_deck("Sky Striker")
+        path = os.path.join(self._dir, "Export.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(ydb.export_deck_markdown(self.db, source))
+        self.ui.open_paths.append((path, ""))
+        self.ui.texts.append(("AAA Liste", True))
+        view._import_deck()
+        self.assertEqual(view.deck_cb.currentText(), "AAA Liste")
+        self.assertEqual(ydb.deck_counts(self.db, view.deck_id),
+                         ydb.deck_counts(self.db, source))
+        self.assertEqual(self.ui.titles(), [])            # nichts zu berichten
+
+    def test_import_deck_from_pdf(self):
+        view = self._view()
+        ids = [r[0] for r in self.query(
+            "SELECT id, name FROM cards WHERE frame_type = 'effect' "
+            "AND name NOT LIKE '%(%' ORDER BY id LIMIT 50") if r[1].isascii()][:2]
+        names = [self.scalar("SELECT name FROM cards WHERE id = ?", (i,)) for i in ids]
+        path = os.path.join(self._dir, "Liste.pdf")
+        write_simple_pdf(path, ["Deck: PDF-Deck", "== Main Deck (5) ==",
+                                f"3x {names[0]}", "Typ: Effect Monster",
+                                "Effekt: 2 Stufe-4-Monster", "== Side Deck (2) ==",
+                                f"2x {names[1]}", "1x Gibt es nicht"])
+        self.ui.open_paths.append((path, ""))
+        self.ui.texts.append(("AAA PDF", True))
+        view._import_deck()
+        self.assertEqual(self.ui.text_defaults, ["PDF-Deck"])  # aus "Deck:"
+        self.assertEqual(ydb.deck_counts(self.db, view.deck_id),
+                         {"main": 3, "extra": 0, "side": 2})
+        self.assertIn("Gibt es nicht", self.ui.last_text())
+
+    def test_import_pdf_without_text(self):
+        view = self._view()
+        n_decks = view.deck_cb.count()
+        path = os.path.join(self._dir, "Scan.pdf")
+        write_simple_pdf(path, [])
+        self.ui.open_paths.append((path, ""))
+        view._import_deck()
+        self.assertEqual(self.ui.titles("warning"), ["Import fehlgeschlagen"])
+        self.assertIn("keinen lesbaren Text", self.ui.last_text())
+        self.assertEqual(view.deck_cb.count(), n_decks)
 
     def test_import_unknown_cards_only(self):
         view = self._view()

@@ -1,7 +1,8 @@
-"""Datei-Export-Helfer: .txt/.md woertlich, .csv mit BOM, PDF im Monospace-Satz.
+"""Datei-Helfer: .txt/.md woertlich, .csv mit BOM, PDF im Monospace-Satz;
+zum Import Text aus .txt/.md bzw. aus der Textebene eines PDFs lesen.
 
-Von Sammlungs- und Deck-Tab gemeinsam genutzt; QPdfWriter gehoert zu
-PySide6 (keine zusaetzliche Abhaengigkeit).
+Von Sammlungs- und Deck-Tab gemeinsam genutzt; QPdfWriter/QPdfDocument
+gehoeren zu PySide6 (keine zusaetzliche Abhaengigkeit).
 """
 
 from __future__ import annotations
@@ -42,6 +43,35 @@ def write_text_pdf(path: str, text: str) -> None:
     doc.setDefaultFont(font)
     doc.setPlainText(text)
     doc.print_(writer)
+
+
+def read_text_file(path: str) -> str:
+    """Textdatei lesen: UTF-8 (BOM egal), sonst Windows-1252 (aeltere
+    Editoren/Excel). OSError reicht der Aufrufer weiter."""
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
+def read_pdf_text(path: str) -> str:
+    """Text aller Seiten eines PDFs (QtPdf). Gescannte PDFs ohne Textebene
+    liefern '' -- der Aufrufer meldet das. OSError, wenn das PDF sich nicht
+    oeffnen laesst."""
+    from PySide6.QtPdf import QPdfDocument   # erst beim Import laden
+
+    doc = QPdfDocument()
+    try:
+        error = doc.load(path)
+        if error != QPdfDocument.Error.None_:
+            raise OSError(f"PDF lässt sich nicht lesen ({error.name}): {path}")
+        pages = [doc.getAllText(i).text() for i in range(doc.pageCount())]
+    finally:
+        doc.close()
+    return "\n".join(p.replace("\r\n", "\n").replace("\r", "\n")
+                     for p in pages)
 
 
 def resolve_export_path(

@@ -367,6 +367,7 @@ class UiStubs:
     - question: Antwort auf QMessageBox.question (Standard: Yes)
     - texts/ints/items/save_paths/open_paths: Antwort-Warteschlangen fuer
       QInputDialog.getText/getInt/getItem bzw. QFileDialog; leer = Abbruch
+    - text_defaults: vorbelegte Texte (Argument text=) jedes getText-Aufrufs
     - dialogs: {Klassenname: handler(dlg) -> DialogCode} fuer QDialog.exec
       eigener Dialoge; unbekannte Dialoge landen in 'unexpected' und
       gelten als abgebrochen (nie blockieren)."""
@@ -375,6 +376,7 @@ class UiStubs:
         self.messages: list[tuple[str, str, str]] = []
         self.question = QMessageBox.StandardButton.Yes
         self.texts: list[tuple[str, bool]] = []
+        self.text_defaults: list[str] = []
         self.ints: list[tuple[int, bool]] = []
         self.items: list[tuple[str, bool]] = []
         self.save_paths: list[tuple[str, str]] = []
@@ -409,6 +411,12 @@ class UiStubs:
             return q.pop(0) if q else empty
         return staticmethod(fn)
 
+    def _get_text(self):
+        def fn(*_a, **kw):
+            self.text_defaults.append(kw.get("text", ""))
+            return self.texts.pop(0) if self.texts else ("", False)
+        return staticmethod(fn)
+
     def _box_exec(self):
         stubs = self
 
@@ -436,7 +444,7 @@ class UiStubs:
             (QMessageBox, "critical", self._msg("critical")),
             (QMessageBox, "question", self._msg("question")),
             (QMessageBox, "exec", self._box_exec()),
-            (QInputDialog, "getText", self._queue(self.texts, ("", False))),
+            (QInputDialog, "getText", self._get_text()),
             (QInputDialog, "getInt", self._queue(self.ints, (0, False))),
             (QInputDialog, "getItem", self._queue(self.items, ("", False))),
             (QFileDialog, "getSaveFileName", self._queue(self.save_paths, ("", ""))),
@@ -525,3 +533,35 @@ class QtTestCase(DevDbTestCase):
             widget.deleteLater()
         self.addCleanup(dispose)
         return widget
+
+
+def write_simple_pdf(path: str, lines: list[str]) -> None:
+    """Minimales einseitiges PDF mit Textebene (Helvetica, nur ASCII) fuer
+    Import-Tests: QPdfWriter setzt offscreen keine extrahierbare Schrift.
+    Ohne Zeilen entsteht eine leere Seite (wie ein Scan ohne Text)."""
+    def esc(t: str) -> str:
+        return t.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    body = "BT /F1 10 Tf 12 TL 40 800 Td " + " ".join(
+        f"({esc(ln)}) Tj T*" for ln in lines) + " ET" if lines else ""
+    content = body.encode("ascii")
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        b"/Encoding /WinAnsiEncoding >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, obj in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + obj + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += (b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n"
+            % (len(objs) + 1, xref))
+    with open(path, "wb") as fh:
+        fh.write(bytes(out))

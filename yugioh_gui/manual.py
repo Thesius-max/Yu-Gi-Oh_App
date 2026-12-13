@@ -343,9 +343,16 @@ drei Zonen **Main / Extra / Side** mit **einer** Knopfleiste, rechts die
 Beides steht im Menü **Deck ▾**.
 
 - **Importieren…** liest `.ydk`-Dateien (das Standardformat; die Karten-ID
-  ist der Passcode). Der Import erzwingt die 3-Kopien-Regel, sortiert
-  Main/Extra korrekt und meldet unbekannte Passcodes im Bericht, statt
-  abzubrechen.
+  ist der Passcode) und **Decklisten als `.txt`, Markdown (`.md`) oder
+  `.pdf`** — die eigenen Deck-Exporte ebenso wie schlichte Listen aus dem
+  Netz: Zeilen wie `3x Kartenname`, `3 Kartenname` oder `Kartenname x3`
+  (deutscher oder englischer Name, auch der Passcode geht), optional mit
+  Abschnitten *Main*, *Extra* und *Side*. Effekttexte, Notizen, Side-Pläne
+  und Kombo-Linien eines Exports werden übersprungen; der Name aus der
+  Zeile „Deck: …" wird vorgeschlagen. PDFs brauchen eine Textebene (ein
+  eingescanntes Blatt geht nicht). Der Import erzwingt die 3-Kopien-Regel,
+  sortiert Main/Extra korrekt und meldet unbekannte Passcodes bzw.
+  Kartennamen im Bericht, statt abzubrechen.
 - **Exportieren…** schreibt das Deck als `.ydk` (Passcodes, für YGOPro/
   EDOPro) oder **vollständig** als `.txt`, `.pdf`, Markdown (`.md`) bzw.
   **CSV für Excel** (`.csv`): jede Karte mit Menge, Typzeile, Archetyp,

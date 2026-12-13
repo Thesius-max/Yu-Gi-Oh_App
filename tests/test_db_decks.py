@@ -655,3 +655,84 @@ class SidePlanTests(CardIdsTestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class DeckListImportTests(CardIdsTestCase):
+    """Import aus Decklisten (.txt/.md, PDF-Text) -- eigene Exporte und
+    schlichte fremde Listen."""
+
+    def content(self, deck):
+        return sorted(tuple(r) for r in self.query(
+            "SELECT card_id, zone, quantity FROM deck_cards WHERE deck_id = ?", (deck,)))
+
+    def test_roundtrip_of_own_exports_is_exact(self):
+        # Notizen, Side-Plan, Kombo und Rollen haengen "2x Name"-Zeilen an
+        # den Export -- die duerfen nicht mitgezaehlt werden.
+        for name in ("RDA-Mitsu", "Sky Striker"):
+            src = self.own_deck(name)
+            main = [r["card_id"] for r in ydb.deck_cards(self.db, src, "main")]
+            ydb.set_deck_notes(self.db, src, "2x Mehr Handtraps\n== Main Deck ==\n1x X")
+            plan = ydb.create_side_plan(self.db, src, "Gegen Kontrolle")
+            ydb.set_side_plan_cards(self.db, plan, {}, {main[0]: 1})
+            self.seed_combo(f"Linie {name}", {main[0]: "starter", main[1]: "extender"},
+                            deck_id=src, steps=["NS A -> Add B"])
+            if name == "Sky Striker":                    # Side Deck mitpruefen
+                ydb.add_card_to_deck(self.db, src, self.main_ids(1)[0], zone="side")
+            for export in (ydb.export_deck_text, ydb.export_deck_markdown):
+                with self.subTest(deck=name, export=export.__name__):
+                    new, report = ydb.import_deck_list(self.db, "Kopie", export(self.db, src))
+                    self.assertEqual(
+                        (report["unknown"], report["capped"], report["moved"],
+                         report["unreadable"]), ([], [], [], []))
+                    self.assertEqual(self.content(new), self.content(src))
+
+    def test_pdf_text_without_indentation(self):
+        # QtPdf liefert den Text ohne Einrueckung und mit umbrochenem
+        # Effekttext -- "2 Stufe-4-Monster" darf kein Eintrag werden.
+        src = self.own_deck()
+        flat = "\r\n".join(ln.strip() for ln in ydb.export_deck_text(self.db, src).splitlines())
+        flat = flat.replace("Effekt: ", "Effekt: 2 Stufe-4-Monster\r\n3 Karten\r\n", 1)
+        new, report = ydb.import_deck_list(self.db, "PDF", flat)
+        self.assertEqual(self.content(new), self.content(src))
+        self.assertEqual(report["unreadable"], [])
+
+    def test_foreign_list_formats(self):
+        main_a, main_b = self.main_ids(2)
+        en = self.scalar("SELECT name FROM cards WHERE id = ?", (main_a,))
+        de = self.display_name(main_b)
+        text = (f"Mein Deck\n\nMonsters (5)\n3 {en.upper()}\n"
+                f"- **{de}** x2\n1 Gibt es nicht\n"
+                f"Main Deck:\n3x {self.extra_id}\n"           # Passcode, falsche Zone
+                f"\nSide Deck\n1x {de}\n4x Unbekannte Karte\n")
+        deck, report = ydb.import_deck_list(self.db, "Fremd", text)
+        self.assertEqual(ydb.deck_counts(self.db, deck), {"main": 5, "extra": 3, "side": 1})
+        self.assertEqual(report["unknown"], ["Unbekannte Karte"])
+        self.assertEqual(report["unreadable"], ["Gibt es nicht"])
+        self.assertEqual(report["moved"], [self.display_name(self.extra_id)])
+
+    def test_caps_and_markdown_escapes_and_digit_names(self):
+        maliss = self.scalar("SELECT name FROM cards WHERE name LIKE 'Maliss <P>%' LIMIT 1")
+        if maliss is None:
+            self.skipTest("Dev-DB ohne 'Maliss <P>'-Karte")
+        md_name = maliss.replace("<", "\\<").replace(">", "\\>")
+        text = (f"## Main Deck\n### 2x {md_name}\n### 2x {md_name}\n"
+                "7 Colored Fish\n")
+        parsed = ydb.parse_deck_list(text)
+        self.assertEqual(parsed["main"][0], (2, maliss, True))
+        deck, report = ydb.import_deck_list(self.db, "Cap", text)
+        self.assertEqual(report["capped"], [self.display_name(
+            self.scalar("SELECT id FROM cards WHERE name = ?", (maliss,)))])
+        self.assertEqual(ydb.deck_counts(self.db, deck)["main"], 4)   # 3 + Fisch
+
+    def test_nothing_known_creates_no_deck(self):
+        before = self.scalar("SELECT COUNT(*) FROM decks")
+        deck, report = ydb.import_deck_list(self.db, "Leer", "3x Gibt es nicht\nHallo\n")
+        self.assertIsNone(deck)
+        self.assertEqual(report["unknown"], ["Gibt es nicht"])
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM decks"), before)
+
+    def test_deck_list_title(self):
+        src = self.own_deck()
+        self.assertEqual(ydb.deck_list_title(ydb.export_deck_text(self.db, src)), "RDA-Mitsu")
+        self.assertEqual(ydb.deck_list_title(ydb.export_deck_markdown(self.db, src)), "RDA-Mitsu")
+        self.assertIsNone(ydb.deck_list_title("3x Irgendwas\n"))

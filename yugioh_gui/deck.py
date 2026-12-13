@@ -33,7 +33,8 @@ from .deck_dialogs import (
     ShoppingListDialog, SidePlanDialog, StarthandStatsDialog,
 )
 from .exporting import (
-    resolve_export_path, write_csv_file, write_text_file, write_text_pdf
+    read_pdf_text, read_text_file, resolve_export_path, write_csv_file,
+    write_text_file, write_text_pdf,
 )
 from .images import HoverCardPreview, pos_over_item_text
 from .labels import (
@@ -58,6 +59,12 @@ _ZONE_HINTS = {
             "aus Main/Extra.",
 }
 _NO_DECK_HINT = "Kein Deck gewählt — oben „Neues Deck“ oder ein Deck auswählen."
+
+
+def _looks_like_ydk(text: str) -> bool:
+    """Datei ohne bekannte Endung: .ydk erkennt man an '#main'/'!side'."""
+    return any(ln.strip().lower() in ("#main", "#extra", "!side")
+               for ln in text.splitlines())
 
 
 class ZonePanel(QGroupBox):
@@ -208,7 +215,8 @@ class DeckView(QWidget):
              "Kopie mit allen Karten, Notizen und Side-Plänen anlegen "
              "(z. B. zum Ausprobieren einer Variante)"),
             None,
-            ("Importieren…", self._import_deck, "Deck aus einer .ydk-Datei anlegen"),
+            ("Importieren…", self._import_deck,
+             "Deck aus .ydk, Text, Markdown oder PDF anlegen"),
             ("Exportieren…", self._export_deck,
              "Als .ydk, Text, PDF, Markdown oder CSV speichern"),
             None,
@@ -593,31 +601,54 @@ class DeckView(QWidget):
     # -- Import / Export (.ydk) ----------------------------------------------
 
     def _import_deck(self) -> None:
+        """Deck aus .ydk (Passcodes) oder aus einer Deckliste anlegen:
+        .txt/.md bzw. Text eines PDFs -- die eigenen Deck-Exporte ebenso wie
+        schlichte Listen ("3x Name", Abschnitte Main/Extra/Side)."""
         if not self.repo.exists():
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "Deck importieren", "", "YGOPro-Deck (*.ydk);;Alle Dateien (*)"
+            self, "Deck importieren", "",
+            "Decklisten (*.ydk *.txt *.md *.pdf);;YGOPro-Deck (*.ydk);;"
+            "Text/Markdown (*.txt *.md);;PDF-Datei (*.pdf);;Alle Dateien (*)",
         )
         if not path:
             return
+        ext = os.path.splitext(path)[1].lower()
         try:
-            with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
-                text = fh.read()
+            text = read_pdf_text(path) if ext == ".pdf" else read_text_file(path)
         except OSError as exc:
             QMessageBox.warning(self, "Import fehlgeschlagen", str(exc))
             return
-        default = os.path.splitext(os.path.basename(path))[0]
+        if ext == ".pdf" and not text.strip():
+            QMessageBox.warning(
+                self, "Import fehlgeschlagen",
+                "Das PDF enthält keinen lesbaren Text (z. B. ein Scan). "
+                "Importieren lassen sich PDFs mit Textebene, etwa der "
+                "eigene PDF-Export eines Decks.",
+            )
+            return
+        as_ydk = ext == ".ydk" or (ext not in (".txt", ".md", ".pdf")
+                                   and _looks_like_ydk(text))
+        default = (None if as_ydk else ydb.deck_list_title(text)) or \
+            os.path.splitext(os.path.basename(path))[0]
         name, ok = QInputDialog.getText(
             self, "Deck importieren", "Name des Decks:", text=default
         )
         if not ok or not name.strip():
             return
-        deck_id, report = ydb.import_deck_ydk(self.repo.db_path, name.strip(), text)
+        db = self.repo.db_path
+        if as_ydk:
+            deck_id, report = ydb.import_deck_ydk(db, name.strip(), text)
+        else:
+            deck_id, report = ydb.import_deck_list(db, name.strip(), text)
         if deck_id is None:
+            hint = ("Eventuell hilft ein Daten-Update (python -m yugioh_db build)."
+                    if as_ydk else
+                    "Erwartet werden Zeilen wie „3x Kartenname“ (deutsch oder "
+                    "englisch), optional mit Abschnitten Main/Extra/Side.")
             QMessageBox.warning(
                 self, "Import fehlgeschlagen",
-                "Keine der Karten wurde in der Datenbank gefunden. "
-                "Eventuell hilft ein Daten-Update (python -m yugioh_db build).",
+                "Keine der Karten wurde in der Datenbank gefunden. " + hint,
             )
             return
         lines = import_report_lines(report)
