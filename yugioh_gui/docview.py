@@ -127,15 +127,33 @@ class DocView(QWidget):
         self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self.search.selectAll()
 
-    def show_section(self, key: str) -> bool:
-        """Kapitel anzeigen (Suche wird dafuer geleert). False = unbekannt."""
+    def show_section(self, key: str, heading: str | None = None) -> bool:
+        """Kapitel anzeigen (Suche wird dafuer geleert), mit 'heading' an
+        dessen Ueberschrift gescrollt. False = Kapitel unbekannt."""
         for row, (k, _title, _md) in enumerate(self._sections):
             if k == key:
                 if self.search.text():
                     self.search.clear()
                 self.index.setCurrentRow(row)
                 self._show_row(row)
+                if heading:
+                    self.scroll_to_heading(heading)
                 return True
+        return False
+
+    def scroll_to_heading(self, heading: str) -> bool:
+        """Zur Ueberschrift 'heading' im gezeigten Kapitel springen (sie
+        steht danach oben). False, wenn es sie nicht gibt."""
+        block = self.content.document().begin()
+        while block.isValid():
+            if block.blockFormat().headingLevel() and block.text().strip() == heading:
+                bar = self.content.verticalScrollBar()
+                bar.setValue(bar.maximum())        # dann steht der Block oben
+                cursor = QTextCursor(block)
+                self.content.setTextCursor(cursor)
+                self.content.ensureCursorVisible()
+                return True
+            block = block.next()
         return False
 
     # -- Suche --------------------------------------------------------------

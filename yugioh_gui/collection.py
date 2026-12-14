@@ -453,6 +453,9 @@ class SetOverviewDialog(QDialog):
                 _SortItem(f"{s['rarity_owned']}/{s['rarity_total']}",
                           (s["rarity_owned"], s["rarity_total"])),
             )
+            cells[3].setToolTip(
+                f"Du besitzt {s['owned']} der {s['total']} Karten dieses Sets "
+                "(irgendein Druck je Karte genügt).")
             for col, item in enumerate(cells):
                 self.table.setItem(r, col, item)
         # Sortierung erst nach dem Fuellen einschalten (sonst sortiert jede

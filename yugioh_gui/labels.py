@@ -89,6 +89,23 @@ def pct(p: float) -> str:
     return f"{100 * p:.1f}".replace(".", ",") + " %"
 
 
+def often(p: float, cases: str = "Fällen") -> str:
+    """Wahrscheinlichkeit in Alltagssprache: 'In etwa 68 von 100 Starthänden'
+    ('cases' im Dativ Plural). Ganz selten/fast immer wird nicht auf 0/100
+    gerundet, sondern 'weniger als 1'/'mehr als 99' genannt; nur exakt 0
+    und 1 heissen 'In keinem Fall'/'In jedem Fall'."""
+    if p <= 0:
+        return "In keinem Fall"
+    if p >= 1:
+        return "In jedem Fall"
+    n = round(p * 100)
+    if n < 1:
+        return f"In weniger als 1 von 100 {cases}"
+    if n > 99:
+        return f"In mehr als 99 von 100 {cases}"
+    return f"In etwa {n} von 100 {cases}"
+
+
 def import_report_lines(report: dict) -> list[str]:
     """Meldungszeilen aus einem import_deck_ydk-Report (Deck- und
     Korpus-Import zeigen denselben Bericht)."""

@@ -1191,3 +1191,136 @@ class CollectionPrintAndLinkTests(QtTestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class NumberHelpTests(QtTestCase):
+    """U6: Kennzahlen in Alltagssprache und „?“-Spruenge ins Handbuch."""
+
+    def test_often_wording(self):
+        often = labels.often
+        self.assertEqual(often(0.684, "Starthänden"), "In etwa 68 von 100 Starthänden")
+        self.assertEqual(often(0.001), "In weniger als 1 von 100 Fällen")
+        self.assertEqual(often(0.996), "In mehr als 99 von 100 Fällen")
+        self.assertEqual(often(0.0), "In keinem Fall")
+        self.assertEqual(often(1.0), "In jedem Fall")
+
+    def _topics(self):
+        """Alle „?“-Ziele im Quelltext ('Kapitel#Ueberschrift')."""
+        import re
+        from pathlib import Path
+        found = set()
+        for path in Path(carddetail.__file__).parent.glob("*.py"):
+            found |= set(re.findall(r'"(Zahlen verstehen#[^"]+)"',
+                                    path.read_text(encoding="utf-8")))
+        return found
+
+    def test_every_help_topic_has_a_heading(self):
+        from yugioh_gui.manual import HelpView
+        view = self.track(HelpView())
+        topics = self._topics()
+        self.assertGreaterEqual(len(topics), 7)
+        for topic in topics:
+            key, _, heading = topic.partition("#")
+            self.assertTrue(view.show_section(key, heading), topic)
+            cursor = view.content.textCursor()
+            self.assertEqual(cursor.block().text(), heading, topic)
+        self.assertFalse(view.scroll_to_heading("Gibt es nicht"))
+        self.assertFalse(view.show_section("Gibt es nicht"))
+
+    def test_help_button_calls_navigation(self):
+        from yugioh_gui import navigation
+        from yugioh_gui.widgets import help_button
+        seen = []
+        navigation.set_manual_opener(seen.append)
+        self.addCleanup(navigation.set_manual_opener, None)
+        btn = self.track(help_button("Zahlen verstehen#Hebel: eine Kopie mehr oder weniger"))
+        self.assertIn("Hebel", btn.toolTip())
+        btn.click()
+        self.assertEqual(seen, ["Zahlen verstehen#Hebel: eine Kopie mehr oder weniger"])
+        navigation.set_manual_opener(None)
+        self.assertFalse(navigation.open_manual("Zahlen verstehen"))
+
+    def test_draw_calc_tooltips_in_plain_words(self):
+        repo = CardRepository(self.db)
+        dlg = self.track(deck_dialogs.DrawCalcDialog(repo, None))
+        dlg.n_deck.setValue(40)
+        dlg.m.setValue(3)
+        dlg.n_seen.setValue(5)
+        p = ydb.hypergeom_at_least(40, 3, 5)
+        self.assertIn(labels.often(p), dlg.reveal_result.toolTip())
+        self.assertIn("aufgedeckten Karten", dlg.reveal_result.toolTip())
+        self.assertIn("im Stapel", dlg.banish_result.toolTip())
+        helps = [b.property("manual_topic") for b in dlg.findChildren(
+            __import__("PySide6.QtWidgets", fromlist=["QToolButton"]).QToolButton)]
+        self.assertEqual(set(helps), {"Zahlen verstehen#Aufdecken & Verbannen"})
+
+
+class DialogMemoryTests(QtTestCase):
+    """U9: Dialoge merken sich Groesse/Position je Klasse."""
+
+    def setUp(self):
+        super().setUp()
+        import tempfile
+        from PySide6.QtCore import QSettings
+        from tests._support import remove_tree
+        folder = tempfile.mkdtemp(prefix="ygo_test_dlgmem_")
+        self.addCleanup(remove_tree, folder)
+        self.ini = os.path.join(folder, "s.ini")
+        self.settings = lambda: QSettings(self.ini, QSettings.Format.IniFormat)
+        from yugioh_gui.dialogmemory import DialogMemory
+        self.mem = DialogMemory(True, self.settings)
+        QApplication.instance().installEventFilter(self.mem)
+        self.addCleanup(QApplication.instance().removeEventFilter, self.mem)
+
+    def _dialog(self):
+        from yugioh_gui.playtest_dialogs import _PileDialog
+        return self.track(_PileDialog("Test", [f"Karte {i}" for i in range(5)]))
+
+    def test_geometry_roundtrip_per_class(self):
+        from yugioh_gui.dialogmemory import settings_key
+        dlg = self._dialog()
+        dlg.show()
+        dlg.resize(530, 470)
+        dlg.hide()
+        self.assertIsNotNone(self.settings().value(settings_key(dlg)))
+        again = self._dialog()
+        again.show()
+        self.assertEqual((again.width(), again.height()), (530, 470))
+
+    def test_without_persist_nothing_is_saved_but_fits_content(self):
+        self.mem.persist = False
+        dlg = self._dialog()
+        dlg.resize(50, 40)                     # kleiner als der Inhalt
+        dlg.show()
+        hint = dlg.sizeHint()
+        avail = dlg.screen().availableGeometry()
+        self.assertGreaterEqual(dlg.width(), min(hint.width(), int(avail.width() * 0.9)))
+        self.assertGreaterEqual(dlg.height(), min(hint.height(), int(avail.height() * 0.9)))
+        self.assertGreater(dlg.height(), 40)
+        dlg.hide()
+        self.assertEqual(self.settings().allKeys(), [])
+
+    def test_standard_and_opted_out_dialogs_are_ignored(self):
+        from PySide6.QtWidgets import QMessageBox
+        from yugioh_gui.dialogmemory import is_tracked
+        self.assertFalse(is_tracked(self.track(QMessageBox())))
+        self.assertFalse(is_tracked(self.track(QDialog())))      # keine eigene Klasse
+        dlg = self._dialog()
+        self.assertTrue(is_tracked(dlg))
+        dlg.setProperty("remember_geometry", False)
+        self.assertFalse(is_tracked(dlg))
+
+    def test_install_once_and_owner_ends_persist(self):
+        from yugioh_gui import dialogmemory
+        from PySide6.QtWidgets import QWidget
+        old = dialogmemory._instance
+        self.addCleanup(setattr, dialogmemory, "_instance", old)
+        owner = QWidget()
+        inst = dialogmemory.install_dialog_memory(True, owner=owner)
+        self.assertIs(dialogmemory.install_dialog_memory(True, owner=owner), inst)
+        self.assertTrue(inst.persist)
+        owner.deleteLater()
+        pump()
+        self.assertFalse(inst.persist)
+        if old is None:                         # nicht doppelt filtern lassen
+            QApplication.instance().removeEventFilter(inst)

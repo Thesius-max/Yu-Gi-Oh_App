@@ -32,7 +32,8 @@ from .collection import CollectionView
 from .combos import ComboView
 from .deck import DeckView
 from .deck_dialogs import BanlistDialog
-from .manual import HelpView
+from .dialogmemory import install_dialog_memory
+from .manual import HelpView, ManualDialog
 from ._rules import MODES as R_MODES
 from .playtest import PlayTestView
 from .rulebook import RulebookView
@@ -138,6 +139,11 @@ class MainWindow(QMainWindow):
             self.tabs.setTabIcon(i, tab_icon(self.tabs.tabText(i)))
         # Spruenge ins Regelwerk (Kartendetails, Wortlaut, Spielfeld-Protokoll)
         navigation.set_rulebook_opener(self.open_rulebook)
+        # Dialoge merken sich Groesse/Position je Klasse (nur mit Sitzung);
+        # ohne gespeicherten Stand gehen sie in Inhaltsgroesse auf.
+        install_dialog_memory(persist=restore_session, owner=self)
+        # „?“ an Kennzahlen: Spruenge in einen Handbuch-Abschnitt.
+        navigation.set_manual_opener(self.open_manual)
         # Karten-Details von ueberall (Regelwerk-Links, Einkaufsliste)
         self._card_dialog: CardDetailDialog | None = None
         navigation.set_card_opener(self.open_card_detail)
@@ -243,6 +249,22 @@ class MainWindow(QMainWindow):
         """Regelwerk-Tab mit Kapitel 'key' zeigen (Ziel von navigation)."""
         if self.rulebook_view.show_section(key):
             self.tabs.setCurrentWidget(self.rulebook_view)
+            self.raise_()
+            self.activateWindow()
+
+    def open_manual(self, topic: str) -> None:
+        """Handbuch an 'topic' ('Kapitel#Ueberschrift') zeigen -- Ziel von
+        navigation.open_manual. Sperrt gerade ein modaler Dialog das
+        Fenster, oeffnet sich das Handbuch als eigenes Fenster darueber."""
+        modal = QApplication.activeModalWidget()
+        if modal is not None and modal is not self:
+            dlg = ManualDialog(topic, modal)
+            dlg.show()
+            dlg.raise_()
+            return
+        key, _, heading = topic.partition("#")
+        if self.help_view.show_section(key, heading or None):
+            self.tabs.setCurrentWidget(self.help_view)
             self.raise_()
             self.activateWindow()
 

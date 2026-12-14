@@ -1,7 +1,7 @@
 """Spruenge quer durch die App von ueberall (Blatt-Modul).
 
 Kartendetails, Wortlaut-Lesehilfe und Spielfeld-Protokoll verweisen auf
-Regelwerk-Kapitel; Regelwerk und Einkaufsliste oeffnen Karten-Details.
+Regelwerk-Kapitel, die „?“-Knoepfe an Kennzahlen auf Handbuch-Abschnitte; Regelwerk und Einkaufsliste oeffnen Karten-Details.
 Exporte melden kurze Bestaetigungen an die Statusleiste (show_status).
 Damit diese Stellen keine View importieren muessen (Regel: Views
 importieren einander nie), registriert MainWindow hier die Sprungziele.
@@ -46,6 +46,17 @@ def set_rulebook_opener(fn: Optional[Callable[[str], None]]) -> None:
 def open_rulebook(key: str) -> bool:
     """Regelwerk-Kapitel 'key' zeigen; False, wenn niemand (mehr) da ist."""
     return bool(key) and _call("rulebook", key)
+
+
+def set_manual_opener(fn: Optional[Callable[[str], None]]) -> None:
+    """Sprungfunktion ins Handbuch setzen (MainWindow) bzw. entfernen."""
+    _register("manual", fn)
+
+
+def open_manual(topic: str) -> bool:
+    """Handbuch an 'topic' zeigen: 'Kapitel' oder 'Kapitel#Ueberschrift'
+    (die Ueberschrift eines Abschnitts darin). False ohne Hauptfenster."""
+    return bool(topic) and _call("manual", topic)
 
 
 def set_card_opener(fn: Optional[Callable[[int], None]]) -> None:

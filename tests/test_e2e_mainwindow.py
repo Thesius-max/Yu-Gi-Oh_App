@@ -34,7 +34,7 @@ if HAS_QT:
         QApplication, QDialog, QLineEdit, QListWidget, QMessageBox, QPushButton
     )
 
-    from yugioh_gui import mainwindow, search
+    from yugioh_gui import mainwindow, navigation, search
     from yugioh_gui.mainwindow import MainWindow
 
 UR = 0x0100  # Qt.ItemDataRole.UserRole
@@ -942,6 +942,40 @@ class SearchFilterFlowTests(E2ETestCase):
         self.assertEqual(sv.archetype(), "Sky Striker")
         sv.arch_cb.setEditText("gibt es nicht")
         self.assertIsNone(sv.archetype())
+
+
+class ManualJumpFlowTests(E2ETestCase):
+    """„?“ an Kennzahlen: Sprung in den Handbuch-Abschnitt -- im Hauptfenster
+    per Tab, unter einem modalen Dialog als eigenes Fenster."""
+
+    def test_help_button_in_deck_tab_opens_section(self):
+        from PySide6.QtWidgets import QToolButton
+        w = self.window()
+        self.use_deck(w)
+        btn = next(b for b in w.deck_view.findChildren(QToolButton)
+                   if b.property("manual_topic") ==
+                   "Zahlen verstehen#Starter, Handtrap, Brick")
+        btn.click()
+        self.assertIs(w.tabs.currentWidget(), w.help_view)
+        self.assertEqual(w.help_view.current_key(), "Zahlen verstehen")
+        self.assertEqual(w.help_view.content.textCursor().block().text(),
+                         "Starter, Handtrap, Brick")
+
+    def test_jump_from_modal_dialog_opens_manual_window(self):
+        from yugioh_gui.manual import ManualDialog
+        w = self.window()
+        w.tabs.setCurrentWidget(w.deck_view)
+        host = self.track(QDialog(w))
+        with mock.patch.object(QApplication, "activeModalWidget",
+                               staticmethod(lambda: host)):
+            self.assertTrue(navigation.open_manual(
+                "Zahlen verstehen#Zieh-Chancen im Spielfeld"))
+        self.assertIs(w.tabs.currentWidget(), w.deck_view)   # Tab bleibt
+        popups = host.findChildren(ManualDialog)
+        self.assertEqual(len(popups), 1)
+        self.assertEqual(popups[0].view.content.textCursor().block().text(),
+                         "Zieh-Chancen im Spielfeld")
+        popups[0].close()
 
 
 class SessionStateTests(E2ETestCase):

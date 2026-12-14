@@ -21,8 +21,8 @@ from PySide6.QtWidgets import (
 
 import yugioh_db as ydb
 
-from .labels import pct
-from .widgets import section_label
+from .labels import often, pct
+from .widgets import section_label, with_help
 
 
 class _PileDialog(QDialog):
@@ -435,7 +435,7 @@ class _DrawChanceDialog(QDialog):
             "Kopienzahlen — die gemischte Reihenfolge bleibt geheim.")
         intro.setObjectName("HintLabel")
         intro.setWordWrap(True)
-        lay.addWidget(intro)
+        lay.addLayout(with_help(intro, "Zahlen verstehen#Zieh-Chancen im Spielfeld"))
         row = QHBoxLayout()
         row.addWidget(QLabel("Nächste Züge:"))
         self.draws = QSpinBox()
@@ -484,6 +484,9 @@ class _DrawChanceDialog(QDialog):
         for i, (cid, _name, _n) in enumerate(self._rows):
             item = self.table.item(i, 2)
             item.setText(pct(odds[cid]))
+            turns = "im nächsten Zug" if self.draws.value() == 1 else \
+                f"in den nächsten {self.draws.value()} Zügen"
+            item.setToolTip(f"{often(odds[cid])} ziehst du sie {turns}.")
             item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._update_combined()
 

@@ -9,6 +9,9 @@ section_label: einheitlicher Abschnittskopf ueber Listen/Kaesten (fett,
 Theme-Farbe #SectionLabel), optional mit gedaempfter Bedienungsnotiz.
 Einzeilige Formular-Beschriftungen ("Deck:", "Rolle:") bleiben QLabels.
 
+help_button / with_help: kleines „?“, das per navigation.open_manual in
+den passenden Handbuch-Abschnitt springt (Tooltip sagt, wohin).
+
 menu_button: Knopf mit Aufklappmenue ("Deck ▾"), Menue mit dem Knopf als
 Eltern (Aktionen per findChildren auffindbar).
 
@@ -27,9 +30,11 @@ import html
 from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
-    QAbstractItemView, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton,
-    QSizePolicy, QWidget,
+    QAbstractItemView, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
+    QPushButton, QSizePolicy, QToolButton, QWidget,
 )
+
+from . import navigation
 
 from .theme import _GOLD, _HOVER, _TEXT, _TEXT_DIM
 
@@ -81,6 +86,30 @@ class EmptyHintList(QListWidget):
             self._hint,
         )
         painter.end()
+
+
+def help_button(topic: str) -> QToolButton:
+    """„?“-Knopf: oeffnet das Handbuch an 'topic' ('Kapitel#Ueberschrift')."""
+    btn = QToolButton()
+    btn.setObjectName("HelpButton")
+    btn.setText("?")
+    btn.setCursor(Qt.CursorShape.WhatsThisCursor)
+    btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    btn.setProperty("manual_topic", topic)
+    heading = topic.split("#", 1)[-1]
+    btn.setToolTip(f"Was bedeuten diese Zahlen? Handbuch: „{heading}“")
+    btn.clicked.connect(lambda: navigation.open_manual(topic))
+    return btn
+
+
+def with_help(widget: QWidget, topic: str) -> QHBoxLayout:
+    """Zeile aus 'widget' (dehnt sich) und einem „?“ rechts daneben (oben
+    buendig, passt auch zu mehrzeiligen Kennzahl-Labels)."""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.addWidget(widget, stretch=1)
+    row.addWidget(help_button(topic), alignment=Qt.AlignmentFlag.AlignTop)
+    return row
 
 
 def menu_button(text: str, entries) -> QPushButton:

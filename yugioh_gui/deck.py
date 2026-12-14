@@ -28,7 +28,7 @@ import yugioh_db as ydb
 
 from . import navigation
 from .carddetail import CardDetailDialog, CardSearchDialog
-from .widgets import EmptyHintList, menu_button, section_label
+from .widgets import EmptyHintList, menu_button, section_label, with_help
 from .deck_dialogs import (
     ComboFromDeckDialog, DeckCorpusDiffDialog, DeckStatsDialog,
     DrawCalcDialog, ReferenceDeckDialog, ShoppingListDialog, SidePlanDialog,
@@ -41,8 +41,14 @@ from .exporting import (
 from .images import HoverCardPreview, pos_over_item_text
 from .labels import (
     CATEGORY_DE, CATEGORY_ORDER, ROLE_DE, SIM_COPIES_DATA, ZONE_LABELS,
-    import_report_lines, pct
+    import_report_lines, often, pct
 )
+
+# Handbuch-Abschnitte zu den Kennzahlen (Ziel der „?“-Knoepfe).
+_HELP_CONSISTENCY = "Zahlen verstehen#Starter, Handtrap, Brick"
+_HELP_LINES = "Zahlen verstehen#Startbarkeit einer Linie"
+_HELP_SIM = "Zahlen verstehen#Starthand-Simulator"
+_HELP_LEVER = "Zahlen verstehen#Hebel: eine Kopie mehr oder weniger"
 from .repository import CardRepository
 
 
@@ -338,11 +344,13 @@ class DeckView(QWidget):
         pv = QVBoxLayout(plan_tab)
         self.consistency = QLabel("")
         self.consistency.setWordWrap(True)
-        pv.addWidget(self.consistency)
+        pv.addLayout(with_help(self.consistency, _HELP_CONSISTENCY))
         pv.addWidget(section_label("Rollen im Deck", "Main + Extra"))
         self.role_summary = QListWidget()
         pv.addWidget(self.role_summary, stretch=1)
-        pv.addWidget(section_label("Linien zum Boss", "Doppelklick öffnet die Kombo"))
+        pv.addLayout(with_help(
+            section_label("Linien zum Boss", "Doppelklick öffnet die Kombo"),
+            _HELP_LINES))
         self.boss_lines = QListWidget()
         self.boss_lines.itemDoubleClicked.connect(self._open_line)
         pv.addWidget(self.boss_lines, stretch=1)
@@ -386,7 +394,7 @@ class DeckView(QWidget):
         siv.addWidget(self.sim_fill_btn)
         self.sim_prob = QLabel("")
         self.sim_prob.setWordWrap(True)
-        siv.addWidget(self.sim_prob)
+        siv.addLayout(with_help(self.sim_prob, _HELP_SIM))
         draw_row = QHBoxLayout()
         self.sim_draw_btn = QPushButton("Hand ziehen")
         self.sim_draw_btn.clicked.connect(self._draw_hand)
@@ -415,7 +423,7 @@ class DeckView(QWidget):
         lv = QVBoxLayout(lever_tab)
         self.lever_base = QLabel("")
         self.lever_base.setWordWrap(True)
-        lv.addWidget(self.lever_base)
+        lv.addLayout(with_help(self.lever_base, _HELP_LEVER))
         self.lever_list = QListWidget()
         self.lever_list.currentItemChanged.connect(self._show_lever_detail)
         lv.addWidget(self.lever_list, stretch=1)
@@ -931,6 +939,7 @@ class DeckView(QWidget):
 
     def _refresh_consistency(self) -> None:
         """Zieh-Wahrscheinlichkeiten der Starthand (aus den Kombo-Rollen)."""
+        self.consistency.setToolTip("")
         if self.deck_id is None or not self.repo.exists():
             self.consistency.setText("")
             return
@@ -950,13 +959,21 @@ class DeckView(QWidget):
                 f"{ROLE_DE[r]} {roles[r]}" for r in ydb.COMBO_ROLES if roles.get(r)
             )
         ]
+        tips = []
         for hand, p in stats["hands"].items():
             line = f"Starthand {hand}: ≥1 Starter {pct(p['starter'])}"
+            hands = f"Starthänden mit {hand} Karten"
+            tips.append(f"{often(p['starter'], hands)} hast du mindestens "
+                        "einen Starter.")
             if roles.get("handtrap"):
                 line += f"  ·  ≥1 Handtrap {pct(p['handtrap'])}"
+                tips.append(f"{often(p['handtrap'], hands)} hast du mindestens "
+                            "eine Handtrap.")
             line += f"  ·  Brick {pct(p['brick'])}"
+            tips.append(f"{often(p['brick'], hands)} fehlt jeder Starter (Brick).")
             lines.append(line)
         self.consistency.setText("\n".join(lines))
+        self.consistency.setToolTip("\n".join(tips))
 
     @staticmethod
     def _add_plan_header(lst: QListWidget, text: str) -> None:
@@ -1013,6 +1030,10 @@ class DeckView(QWidget):
                         f"Hand 6 {pct(pl['hands'][6])} — "
                         f"{pl['starters']} Starter-Baustein(e), "
                         f"{pl['copies']} Kopie(n) im Main Deck"
+                    )
+                    tips.append(
+                        f"{often(pl['hands'][5], 'Starthänden mit 5 Karten')} "
+                        "liegt mindestens ein Starter dieser Linie auf der Hand."
                     )
                 else:
                     tips.append(
@@ -1085,7 +1106,24 @@ class DeckView(QWidget):
                 )
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, self._lever_detail_text(c, base))
+            item.setToolTip(self._lever_tip(c, base5))
             self.lever_list.addItem(item)
+
+    @staticmethod
+    def _lever_tip(c: dict, base5: dict) -> str:
+        """Hebel in Alltagssprache: wie viele von 100 Starthaenden (5 Karten)
+        mit einer Kopie mehr einen Starter haetten."""
+        if c["plus"] is None:
+            return ("Schon 3 Kopien (über Main, Extra und Side) — eine "
+                    "vierte ist nicht erlaubt.")
+        d = c["plus"][5]["starter"] - base5["starter"]
+        n = round(abs(d) * 100)
+        if n == 0:
+            return ("Eine Kopie mehr ändert die Starter-Chance kaum (weniger "
+                    "als 1 von 100 Starthänden).")
+        more = "mehr" if d > 0 else "weniger"
+        return (f"Mit einer Kopie mehr hättest du in etwa {n} von 100 "
+                f"Starthänden (5 Karten) {more} einen Starter.")
 
     @staticmethod
     def _lever_detail_text(c: dict, base: dict) -> str:
@@ -1218,6 +1256,7 @@ class DeckView(QWidget):
         copies = self._checked_sim_copies()
         if not copies:
             self.sim_prob.setText("Karten ankreuzen für die Wahrscheinlichkeit.")
+            self.sim_prob.setToolTip("")
             return
         size = ydb.deck_counts(self.repo.db_path, self.deck_id)["main"]
         if self.sim_mode_cb.currentData():           # AND
@@ -1234,6 +1273,14 @@ class DeckView(QWidget):
             f"P({len(copies)} {noun}, {label}):  "
             f"5er {pct(p5)}  ·  6er {pct(p6)}"
         )
+        what = ("liegen alle angekreuzten Karten zusammen"
+                if self.sim_mode_cb.currentData()
+                else "liegt mindestens eine der angekreuzten Karten")
+        if len(copies) == 1:
+            what = "liegt die angekreuzte Karte"
+        self.sim_prob.setToolTip(
+            f"{often(p5, 'Starthänden mit 5 Karten')} {what} auf der Hand.\n"
+            f"{often(p6, 'Starthänden mit 6 Karten')} ebenso.")
 
     def _fill_from_combo(self) -> None:
         """Bausteine der im Reiter 'Kombos' gewählten Kombo im Picker ankreuzen

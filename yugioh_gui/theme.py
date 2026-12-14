@@ -114,6 +114,14 @@ QPushButton#primary:disabled { background: $GOLD_DIM; color: $GOLD_DIM_FG; }
 /* Menue-Knoepfe (Deck-Tab): Pfeil steht im Text, kein zweiter Indikator */
 QPushButton#MenuButton::menu-indicator { image: none; width: 0; }
 #BarSeparator { background: $BORDER_HI; margin: 4px 0; }
+/* „?“ an Kennzahlen: kleiner runder Knopf, springt ins Handbuch */
+QToolButton#HelpButton {
+    background: transparent; color: $TEXT_DIM; font-weight: bold;
+    border: 1px solid $BORDER_HI; border-radius: 9px;
+    min-width: 16px; max-width: 16px; min-height: 16px; max-height: 16px;
+    padding: 0;
+}
+QToolButton#HelpButton:hover { color: $GOLD_TEXT; border-color: $GOLD; }
 
 /* Eingaben & Listen */
 QLineEdit, QComboBox, QSpinBox, QTextEdit, QTextBrowser,

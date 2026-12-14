@@ -9,7 +9,8 @@ apply_theme). App-Start: start_app.py im Repo-Root.
 
 Module (Abhaengigkeiten fliessen einbahnig zu den Blaettern):
 
-    theme / labels / tasks / images / exporting / repository -- Blaetter
+    theme / labels / tasks / images / exporting / repository /
+    dialogmemory -- Blaetter
     carddetail  -- DetailPanel, CardDetailDialog, CardSearchDialog (geteilt)
     collection / deck / deck_dialogs / combos / playtest / manual -- Tabs
     mainwindow  -- Kompositionswurzel (verdrahtet Views per Callbacks)

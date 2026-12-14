@@ -37,11 +37,13 @@ from .exporting import (
 )
 from .labels import (
     ATTR_DE, CATEGORY_DE, CATEGORY_ORDER, RACE_DE, SPELL_KIND_DE,
-    TRAP_KIND_DE, ZONE_LABELS, import_report_lines, monster_stats_text, pct,
-    small_world_match_text,
+    TRAP_KIND_DE, ZONE_LABELS, import_report_lines, monster_stats_text, often,
+    pct, small_world_match_text,
 )
 from .repository import CardRepository
-from .widgets import BarChart, EmptyHintList, section_label, set_section_text
+from .widgets import (
+    BarChart, EmptyHintList, section_label, set_section_text, with_help,
+)
 
 
 class ComboFromDeckDialog(QDialog):
@@ -728,7 +730,7 @@ class StarthandStatsDialog(QDialog):
         v.addLayout(row)
         self.summary = QLabel()
         self.summary.setWordWrap(True)
-        v.addWidget(self.summary)
+        v.addLayout(with_help(self.summary, "Zahlen verstehen#Starthand-Statistik"))
         v.addWidget(section_label("Linien", "wie oft startbar (≥1 Starter in der Hand)"))
         self.lines_table = QTableWidget(0, 3)
         self.lines_table.setHorizontalHeaderLabels(["Kombo-Linie", "Boss", "Startbar"])
@@ -777,6 +779,13 @@ class StarthandStatsDialog(QDialog):
             f"Brick: <b>{pct(res['p_brick'])}</b><br>"
             f"Startbare Linien je Hand: 0 → {pct(dist[0])} · 1 → {pct(dist[1])} · "
             f"2 → {pct(dist[2])} · 3+ → {pct(dist[3])}")
+        cases = f"Starthänden mit {self.hand_cb.currentData()} Karten"
+        self.summary.setToolTip(
+            f"{often(res['p_any_line'], cases)} kannst du mindestens eine "
+            "Kombo-Linie starten.\n"
+            f"{often(res['p_line_and_handtrap'], cases)} hast du dazu noch "
+            "eine Handtrap.\n"
+            f"{often(res['p_brick'], cases)} geht keine Linie (Brick).")
         for line in res["lines"]:
             r = self.lines_table.rowCount()
             self.lines_table.insertRow(r)
@@ -784,6 +793,8 @@ class StarthandStatsDialog(QDialog):
             self.lines_table.setItem(r, 1, QTableWidgetItem(line["boss"] or "—"))
             cell = QTableWidgetItem(pct(line["p"]))
             cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            cell.setToolTip(f"{often(line['p'], cases)} ist diese Linie "
+                            "startbar.")
             self.lines_table.setItem(r, 2, cell)
         for hand in res["brick_examples"]:
             self.bricks.addItem(" · ".join(hand))
@@ -1238,7 +1249,8 @@ class DrawCalcDialog(QDialog):
         rf.addRow("Mindestens Treffer:", self.k)
         self.reveal_result = QLabel()
         self.reveal_result.setWordWrap(True)
-        rf.addRow(self.reveal_result)
+        rf.addRow(with_help(self.reveal_result,
+                            "Zahlen verstehen#Aufdecken & Verbannen"))
         v.addWidget(reveal)
 
         banish = QGroupBox("Verdeckt verbannen")
@@ -1251,7 +1263,8 @@ class DrawCalcDialog(QDialog):
         bf.addRow("Verbannte Karten:", self.b)
         self.banish_result = QLabel()
         self.banish_result.setWordWrap(True)
-        bf.addRow(self.banish_result)
+        bf.addRow(with_help(self.banish_result,
+                            "Zahlen verstehen#Aufdecken & Verbannen"))
         v.addWidget(banish)
 
         close = QPushButton("Schließen")
@@ -1280,8 +1293,9 @@ class DrawCalcDialog(QDialog):
             problems.append("mehr verbannte Karten als im Stapel")
         if problems:
             warn = "Prüfe die Werte: " + ", ".join(problems) + "."
-            self.reveal_result.setText(warn)
-            self.banish_result.setText(warn)
+            for label in (self.reveal_result, self.banish_result):
+                label.setText(warn)
+                label.setToolTip("")
             return
         p = ydb.hypergeom_at_least(n_deck, m, n, k)
         dist = ydb.hypergeom_distribution(n_deck, m, n)
@@ -1289,8 +1303,14 @@ class DrawCalcDialog(QDialog):
         self.reveal_result.setText(
             f"P(≥ {k} von {m} Zielkopien unter {n} Karten) = <b>{pct(p)}</b>"
             f" — in etwa {round(p * 100)} von 100 Fällen.<br>{shown}")
+        hits = "eine Zielkopie" if k == 1 else f"{k} Zielkopien"
+        self.reveal_result.setToolTip(
+            f"{often(p)} ist unter {n} aufgedeckten Karten mindestens {hits}.")
         keep = ydb.prob_keep_after_banish(n_deck, m, b)
         hit = ydb.hypergeom_at_least(n_deck, m, b, max(m, 1))
         self.banish_result.setText(
             f"P(≥ 1 Zielkopie bleibt im Stapel) = <b>{pct(keep)}</b>"
             + (f" · alle Zielkopien verbannt: {pct(hit)}" if m else ""))
+        self.banish_result.setToolTip(
+            f"{often(keep)} liegt nach dem Verbannen von {b} verdeckten "
+            "Karten noch mindestens eine Zielkopie im Stapel.")

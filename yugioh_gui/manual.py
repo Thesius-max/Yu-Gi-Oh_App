@@ -6,6 +6,9 @@ der gepackte Build sie sicher findet); HelpView rendert sie.
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QDialog, QVBoxLayout
+
 from .docview import DocView
 from .notation import NOTATION_MD
 
@@ -873,6 +876,94 @@ während du in der Sammlung gerade eine Menge eintippst, löscht Entf nur
 Ziffern.
 """),
 
+    ("Zahlen verstehen", """\
+# Zahlen verstehen
+
+Die App zeigt an vielen Stellen Prozentwerte. Hier steht, was sie bedeuten
+und wie sie zustande kommen. Ein **?** neben einer Kennzahl springt direkt
+in den passenden Abschnitt; der Tooltip über einer Zahl sagt dasselbe in
+einem Satz („In etwa 68 von 100 Starthänden …“).
+
+## So rechnet die App
+
+Fast alle Werte sind **exakt gerechnet**, nicht geschätzt: Ein Deck ist ein
+Stapel ohne Zurücklegen, also gilt die *hypergeometrische Verteilung* — die
+Mathematik hinter „Wie wahrscheinlich ziehe ich mindestens eine von meinen
+3 Kopien unter 5 Karten aus 40?“. **84 %** heißt: In etwa 84 von 100
+Starthänden passiert es, in 16 nicht. Auch 95 % ist also gut jede zwanzigste
+Hand **nicht** — rechne mit dem Rest.
+
+Nur die **Starthand-Statistik** zieht zufällige Hände (10 000 Stück); ihre
+Werte schwanken deshalb beim Neuziehen um wenige Zehntelprozent.
+
+## Starter, Handtrap, Brick
+
+Im Reiter **Fahrplan** (Deck-Tab) oben:
+
+- **≥1 Starter** — Anteil der Starthände mit mindestens einer Karte, die du
+  in einer Kombo als **Starter** eingestuft hast. Hand 5 = du beginnst,
+  Hand 6 = du bist Zweiter.
+- **≥1 Handtrap** — dasselbe für Karten mit der Rolle **Handtrap**.
+- **Brick** — Starthand **ohne** Starter: 100 % minus Starter-Wert.
+
+Die Werte hängen nur davon ab, wie viele Kopien mit der Rolle im **Main
+Deck** liegen und wie groß es ist. Eine Karte zählt je Rolle einmal, auch
+wenn mehrere Kombos ihr dieselbe Rolle geben. Ohne Rollen gibt es keine
+Zahl — stufe die Bausteine im Kombos-Tab ein.
+
+## Startbarkeit einer Linie
+
+Unter **Linien zum Boss** steht hinter der Abdeckung (z. B. `4/5`) ein
+Prozentwert: der Anteil der Starthände (5 Karten), in denen mindestens
+**ein Starter-Baustein genau dieser Linie** liegt. Der Tooltip nennt auch
+den Wert für 6 Karten und wie viele Starter-Kopien die Linie hat. Zwei
+Linien mit denselben Startern haben denselben Wert.
+
+## Starthand-Simulator
+
+Im Reiter **Starthand** kreuzt du Karten an:
+
+- **alle zusammen** — Anteil der Starthände, in denen von **jeder**
+  angekreuzten Karte mindestens eine Kopie liegt (z. B. „Starter + Extender“).
+- **mindestens eine** — Anteil der Hände mit **irgendeiner** davon.
+
+„5er“ und „6er“ sind die beiden Handgrößen.
+
+## Starthand-Statistik
+
+**Statistik…** zieht 10 000 zufällige Hände und zählt, wie oft mindestens
+eine Kombo-Linie **startbar** ist (ein Starter-Baustein der Linie in der
+Hand), wie oft **Linie + Handtrap** zusammenkommen und wie viele Linien eine
+Hand öffnet. Die Zeile „exakt gerechnet“ ist die Kontrolle ohne Zufall.
+
+## Hebel: eine Kopie mehr oder weniger
+
+Der Reiter **Hebel** rechnet für jede Main-Deck-Karte durch, wie sich der
+Starter- oder Handtrap-Wert ändert, wenn du **eine Kopie mehr** (+1) oder
+**weniger** (−1) spielst. „Starter 80,1 % → 83,4 %“ heißt: Mit der dritten
+Kopie hättest du in etwa 3 von 100 Starthänden mehr einen Starter. Auch
+Karten ohne Rolle bewegen die Werte, weil sich die Deckgröße ändert — eine
+Karte mehr verdünnt das Deck.
+
+## Aufdecken & Verbannen
+
+Der **Aufdecken- & Verbannen-Rechner** (Deck-Tab, Werkzeuge ▾):
+
+- **Aufdecken oder ziehen** — Anteil der Fälle, in denen unter *n*
+  aufgedeckten Karten mindestens *k* deiner Zielkopien sind. „genau 0“,
+  „genau 1“ … zeigen die ganze Verteilung.
+- **Verdeckt verbannen** — Anteil der Fälle, in denen nach dem Verbannen von
+  *b* zufälligen verdeckten Karten noch mindestens eine Zielkopie im Stapel
+  liegt. „alle Zielkopien verbannt“ ist der Rest.
+
+## Zieh-Chancen im Spielfeld
+
+**Üben ▾ → Zieh-Chancen…** zeigt je Karte im Restdeck den Anteil der Fälle,
+in denen sie in den nächsten *n* Zügen auf die Hand kommt. Gerechnet wird
+nur aus den **Kopienzahlen** — wie im echten Spiel kennst du die Reihenfolge
+nicht. Mehrere markierte Zeilen: Chance auf **mindestens eine** davon.
+"""),
+
     ("Konzepte & Prinzipien", """\
 # Konzepte & Prinzipien
 
@@ -893,6 +984,24 @@ Hintergrund, warum die App sich so verhält:
   App scrapt nichts.
 """),
 ]
+
+
+class ManualDialog(QDialog):
+    """Handbuch als eigenes, nicht-modales Fenster -- fuer „?“-Spruenge aus
+    einem modalen Dialog, waehrend dem das Hauptfenster gesperrt ist. Kind
+    des modalen Dialogs, darum bedienbar; schliesst sich mit ihm."""
+
+    def __init__(self, topic: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Handbuch")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.resize(760, 560)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.view = HelpView()
+        lay.addWidget(self.view)
+        key, _, heading = topic.partition("#")
+        self.view.show_section(key, heading or None)
 
 
 class HelpView(DocView):
