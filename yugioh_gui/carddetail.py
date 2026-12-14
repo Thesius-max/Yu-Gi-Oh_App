@@ -40,9 +40,10 @@ from .widgets import section_label
 # ---------------------------------------------------------------------------
 
 class CardSearchDialog(QDialog):
-    def __init__(self, repo: "CardRepository", parent=None):
+    def __init__(self, repo: "CardRepository", parent=None,
+                 title: str = "Karte hinzufügen", ok_text: str = "Hinzufügen"):
         super().__init__(parent)
-        self.setWindowTitle("Karte hinzufügen")
+        self.setWindowTitle(title)
         self.resize(420, 520)
         self.repo = repo
         self.selected_id: int | None = None
@@ -58,7 +59,7 @@ class CardSearchDialog(QDialog):
         layout.addWidget(self.list, stretch=1)
 
         btn_row = QHBoxLayout()
-        ok_btn = QPushButton("Hinzufügen")
+        ok_btn = QPushButton(ok_text)
         ok_btn.clicked.connect(self.accept)
         cancel_btn = QPushButton("Abbrechen")
         cancel_btn.clicked.connect(self.reject)

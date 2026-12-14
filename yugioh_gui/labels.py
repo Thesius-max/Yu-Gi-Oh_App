@@ -265,3 +265,37 @@ def card_kind_text(card) -> str:
     if card["type"] == "Trap Card":
         return "Falle · " + TRAP_KIND_DE.get(card["race"], card["race"] or "?")
     return TYPE_DE.get(card["type"], card["type"] or "")
+
+
+# ---------------------------------------------------------------------------
+# Small World: uebereinstimmende Eigenschaft lesbar machen
+# ---------------------------------------------------------------------------
+
+SMALL_WORLD_PROP_DE: dict[str, str] = {
+    "race": "Typ", "attribute": "Eigenschaft", "level": "Stufe",
+    "atk": "ATK", "def": "DEF",
+}
+
+
+def small_world_match_text(prop: str | None, card) -> str:
+    """'Stufe 4', 'Eigenschaft FINSTERNIS', 'Typ Drache', 'ATK 1800' --
+    die Eigenschaft 'prop', mit dem Wert aus 'card'."""
+    if not prop:
+        return ""
+    value = card[prop]
+    if prop == "attribute":
+        value = ATTR_DE.get(value, value)
+    elif prop == "race":
+        value = RACE_DE.get(value, value)
+    return f"{SMALL_WORLD_PROP_DE.get(prop, prop)} {value}"
+
+
+def monster_stats_text(card) -> str:
+    """Kurz: '★4 · FINSTERNIS · Unterweltler · 1800/0' ('?' fuer -1)."""
+    def stat(v):
+        return "?" if v is None or v < 0 else str(v)
+    parts = [f"★{card['level']}" if card["level"] is not None else "",
+             ATTR_DE.get(card["attribute"], card["attribute"] or ""),
+             RACE_DE.get(card["race"], card["race"] or ""),
+             f"{stat(card['atk'])}/{stat(card['def'])}"]
+    return " · ".join(p for p in parts if p)

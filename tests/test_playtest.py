@@ -405,6 +405,41 @@ class PlayTestViewTests(_PlayTestBase):
                 self.assertEqual(len(uids), len(set(uids)), msg)
                 self.assertFalse(ed_ids & set(v.game.me.deck), msg)
 
+    def test_draw_chances_use_counts_not_order(self):
+        v = self.v
+        seen = []
+
+        def fake_exec(dlg):
+            seen.append({cid: dlg.table.item(i, 2).text()
+                         for i, (cid, _n, _c) in enumerate(dlg._rows)})
+            dlg.draws.setValue(2)
+            self.assertEqual(dlg.chances(), ydb.draw_chances(
+                collections.Counter(v.game.me.deck), 2))
+            dlg.table.selectRow(0)
+            self.assertIn("Mehrere Zeilen", dlg.combined.text())
+            dlg.table.setSelectionMode(dlg.table.SelectionMode.MultiSelection)
+            dlg.table.selectRow(1)
+            self.assertIn("Mindestens eine der 2", dlg.combined.text())
+            return QDialog.DialogCode.Accepted
+
+        menu = v.practice_btn.menu()
+        action = next(a for a in menu.actions() if a.text() == "Zieh-Chancen…")
+        with mock.patch.object(self.pt._DrawChanceDialog, "exec", fake_exec):
+            action.trigger()
+            first = seen[-1]
+            # Gleiche Kopien, andere Reihenfolge -> gleiche Anzeige.
+            v.game.me.deck.reverse()
+            action.trigger()
+            self.assertEqual(seen[-1], first)
+            counts = collections.Counter(v.game.me.deck)
+            odds = ydb.draw_chances(counts, 1)
+            from yugioh_gui.labels import pct
+            self.assertEqual(first, {cid: pct(p) for cid, p in odds.items()})
+            # Leeres Deck: kein Dialog.
+            v.game.me.deck.clear()
+            action.trigger()
+            self.assertEqual(len(seen), 2)
+
 
 class PracticeViewTests(_PlayTestBase):
     """Uebungs-Menue: Kombo-Begleiter und Side-Plan (gegen das echte Deck)."""

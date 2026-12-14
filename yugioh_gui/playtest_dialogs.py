@@ -5,7 +5,8 @@ Recorder-Speichern (_RecordSaveDialog) und die Regelwerk-Dialoge:
 Material-/Tribut-/Abwurf-Auswahl mit Live-Pruefung (_MaterialDialog),
 Werte-Aenderung (_StatDialog) und Spielmarken (_TokenDialog), dazu der
 Kombo-Begleiter: Kombo waehlen (_ComboPickDialog) und Starthand festlegen
-(_ComboStartDialog). Alle sind QDialog-Unterklassen mit exec() -- Tests
+(_ComboStartDialog) und die Zieh-Chancen des Restdecks (_DrawChanceDialog).
+Alle sind QDialog-Unterklassen mit exec() -- Tests
 ersetzen exec() auf Klassenebene. Daten kommen fertig von der View.
 """
 
@@ -14,10 +15,13 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFormLayout,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QPushButton, QSpinBox, QVBoxLayout
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout
 )
 
+import yugioh_db as ydb
+
+from .labels import pct
 from .widgets import section_label
 
 
@@ -405,3 +409,94 @@ class _ComboStartDialog(QDialog):
 
     def fill(self) -> bool:
         return self.fill_check.isChecked()
+
+
+class _DrawChanceDialog(QDialog):
+    """Zieh-Chancen: je Karte im Restdeck P(>= 1 Kopie in den naechsten n
+    Zuegen). Rechnet NUR aus den Kopienzahlen (ydb.draw_chances), nie aus
+    der gemischten Reihenfolge -- die View uebergibt bloss Zaehler.
+    Mehrere markierte Zeilen: P(mindestens eine davon)."""
+
+    MAX_DRAWS = 10
+
+    def __init__(self, counts: dict[int, int], names: dict[int, str],
+                 parent=None, draws: int = 1):
+        super().__init__(parent)
+        self.setWindowTitle("Zieh-Chancen")
+        self.resize(480, 520)
+        self._counts = dict(counts)
+        self._size = sum(counts.values())
+        self._rows = sorted(
+            ((cid, names.get(cid, str(cid)), n) for cid, n in counts.items()),
+            key=lambda r: (-r[2], ydb.name_sort_key(r[1]), r[1]))
+        lay = QVBoxLayout(self)
+        intro = QLabel(
+            f"{self._size} Karten im Deck. Gerechnet wird nur aus den "
+            "Kopienzahlen — die gemischte Reihenfolge bleibt geheim.")
+        intro.setObjectName("HintLabel")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Nächste Züge:"))
+        self.draws = QSpinBox()
+        self.draws.setRange(1, max(1, min(self.MAX_DRAWS, self._size)))
+        self.draws.setValue(max(1, min(draws, self.draws.maximum())))
+        self.draws.valueChanged.connect(self.recompute)
+        row.addWidget(self.draws)
+        row.addStretch()
+        lay.addLayout(row)
+        self.table = QTableWidget(len(self._rows), 3)
+        self.table.setHorizontalHeaderLabels(["Karte", "Kopien", "Chance"])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.verticalHeader().setVisible(False)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col in (1, 2):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+        fm = self.fontMetrics()
+        self.table.setColumnWidth(1, fm.horizontalAdvance("Kopien") + 24)
+        self.table.setColumnWidth(2, fm.horizontalAdvance("100,0 %") + 24)
+        for i, (cid, name, n) in enumerate(self._rows):
+            item = QTableWidgetItem(name)
+            item.setData(Qt.ItemDataRole.UserRole, cid)
+            self.table.setItem(i, 0, item)
+            num = QTableWidgetItem(str(n))
+            num.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.table.setItem(i, 1, num)
+            self.table.setItem(i, 2, QTableWidgetItem())
+        self.table.itemSelectionChanged.connect(self._update_combined)
+        lay.addWidget(self.table, stretch=1)
+        self.combined = QLabel()
+        self.combined.setWordWrap(True)
+        lay.addWidget(self.combined)
+        close = QPushButton("Schließen")
+        close.clicked.connect(self.accept)
+        lay.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+        self.recompute()
+
+    def chances(self) -> dict[int, float]:
+        return ydb.draw_chances(self._counts, self.draws.value())
+
+    def recompute(self, *_a) -> None:
+        odds = self.chances()
+        for i, (cid, _name, _n) in enumerate(self._rows):
+            item = self.table.item(i, 2)
+            item.setText(pct(odds[cid]))
+            item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._update_combined()
+
+    def _update_combined(self) -> None:
+        rows = sorted({ix.row() for ix in self.table.selectedIndexes()})
+        n = self.draws.value()
+        if len(rows) < 2:
+            self.combined.setText(
+                "Mehrere Zeilen markieren (Strg/Umschalt) zeigt die Chance auf "
+                "mindestens eine davon.")
+            return
+        copies = sum(self._rows[r][2] for r in rows)
+        p = ydb.hypergeom_at_least(self._size, copies, n)
+        self.combined.setText(
+            f"Mindestens eine der {len(rows)} markierten Karten ({copies} Kopien) "
+            f"in den nächsten {n} Zügen: <b>{pct(p)}</b>")

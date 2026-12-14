@@ -12,6 +12,9 @@ Einzeilige Formular-Beschriftungen ("Deck:", "Rolle:") bleiben QLabels.
 menu_button: Knopf mit Aufklappmenue ("Deck ▾"), Menue mit dem Knopf als
 Eltern (Aktionen per findChildren auffindbar).
 
+BarChart: waagerechte Balken (Beschriftung | Balken | Zahl) per QPainter,
+Farben aus den Theme-Tokens -- fuer die Deck-Statistik, ohne Chart-Paket.
+
 StepList: Schrittliste einer Kombo mit aktuellem Schritt (gold, fett),
 erledigten (normal) und kommenden (gedaempft) -- geteilt vom
 Durchspielen-Dialog (Kombos) und dem Kombo-Begleiter (Spielfeld).
@@ -21,13 +24,14 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton,
+    QSizePolicy, QWidget,
 )
 
-from .theme import _GOLD, _TEXT, _TEXT_DIM
+from .theme import _GOLD, _HOVER, _TEXT, _TEXT_DIM
 
 
 def section_label(title: str, note: str = "") -> QLabel:
@@ -138,3 +142,71 @@ class StepList(QListWidget):
             )
         if self.count():
             self.scrollToItem(self.item(self._idx))
+
+
+class BarChart(QWidget):
+    """Waagerechtes Balkendiagramm: je Zeile Beschriftung, Balken (Laenge
+    relativ zum groessten Wert) und Zahl. Reine Anzeige; leer zeigt es
+    'empty_text'. Hoehe waechst mit der Zeilenzahl (Schrift skaliert mit)."""
+
+    LABEL_SHARE = 0.42          # Anteil der Breite fuer die Beschriftung
+
+    def __init__(self, empty_text: str = "—", parent=None):
+        super().__init__(parent)
+        self._rows: list[tuple[str, int]] = []
+        self._empty = empty_text
+        self.setSizePolicy(QSizePolicy.Policy.Expanding,
+                           QSizePolicy.Policy.Fixed)
+
+    def set_data(self, rows) -> None:
+        """rows: [(Beschriftung, Wert)] in Anzeige-Reihenfolge."""
+        self._rows = [(str(label), int(n)) for label, n in rows]
+        self.setToolTip("\n".join(f"{label}: {n}" for label, n in self._rows))
+        self.updateGeometry()
+        self.update()
+
+    def rows(self) -> list[tuple[str, int]]:
+        return list(self._rows)
+
+    def _row_h(self) -> int:
+        return self.fontMetrics().height() + 6
+
+    def sizeHint(self) -> QSize:
+        return QSize(240, self._row_h() * max(1, len(self._rows)) + 2)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(160, self.sizeHint().height())
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        fm = self.fontMetrics()
+        w, rh = self.width(), self._row_h()
+        if not self._rows:
+            painter.setPen(QColor(_TEXT_DIM))
+            painter.drawText(QRectF(0, 0, w, rh), Qt.AlignmentFlag.AlignVCenter,
+                             self._empty)
+            painter.end()
+            return
+        top = max(n for _, n in self._rows) or 1
+        label_w = int(w * self.LABEL_SHARE)
+        num_w = fm.horizontalAdvance(str(top)) + 8
+        bar_w = max(10, w - label_w - num_w - 8)
+        for i, (label, n) in enumerate(self._rows):
+            y = i * rh
+            painter.setPen(QColor(_TEXT))
+            text = fm.elidedText(label, Qt.TextElideMode.ElideRight, label_w - 6)
+            painter.drawText(QRectF(0, y, label_w - 6, rh),
+                             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                             text)
+            x0 = label_w
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(_HOVER))
+            painter.drawRoundedRect(QRectF(x0, y + 3, bar_w, rh - 6), 2, 2)
+            painter.setBrush(QColor(_GOLD))
+            painter.drawRoundedRect(
+                QRectF(x0, y + 3, max(2.0, bar_w * n / top), rh - 6), 2, 2)
+            painter.setPen(QColor(_TEXT_DIM))
+            painter.drawText(QRectF(x0 + bar_w + 6, y, num_w, rh),
+                             Qt.AlignmentFlag.AlignVCenter, str(n))
+        painter.end()

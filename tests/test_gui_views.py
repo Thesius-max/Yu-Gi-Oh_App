@@ -325,8 +325,111 @@ class DeckViewTests(_ViewTestCase):
             "Deck ▾": ["Umbenennen…", "Kopieren…", "Importieren…", "Exportieren…",
                        "Deck löschen…"],
             "Werkzeuge ▾": ["Korpus…", "Vergleich…", "Einkaufsliste…",
-                            "Fehlende Karten auf die Wunschliste"],
+                            "Fehlende Karten auf die Wunschliste",
+                            "Deck-Statistik…", "Small-World-Brücken…",
+                            "Aufdecken- & Verbannen-Rechner…"],
         })
+
+    def _tool(self, view, text):
+        action = next(a for a in view.tools_menu_btn.menu().actions()
+                      if a.text() == text)
+        action.trigger()
+
+    def test_small_world_dialog(self):
+        deck = self.own_deck()
+        view = self._view(deck)
+        seen = {}
+
+        def handle(dlg):
+            cands = ydb.small_world_candidates(self.db, deck)
+            self.assertEqual(dlg.hand_cb.count(), len(cands))
+            # Ein Paar mit Bruecken suchen (aus der Kopie abgeleitet).
+            for hand, target in ((a, b) for a in cands for b in cands if a != b):
+                res = ydb.small_world_bridges(
+                    self.db, hand["card_id"], target["card_id"], deck)
+                if res["bridges"]:
+                    break
+            dlg.set_card(dlg.hand_cb, hand["card_id"])
+            dlg.set_card(dlg.target_cb, target["card_id"])
+            seen["deck"] = [dlg.list.item(i).data(UR) for i in range(dlg.list.count())]
+            self.assertEqual(seen["deck"], [b["card_id"] for b in res["bridges"]])
+            first = dlg.list.item(0).text()
+            self.assertIn("Hand ↔", first)
+            self.assertIn("× im Deck", first)
+            dlg.deck_only.setChecked(False)
+            self.assertGreaterEqual(dlg.list.count(), len(seen["deck"]))
+            # Ungeeignete Zielkarte (Extra Deck) per Suche: Hinweis statt Liste.
+            self.ui.dialogs["CardSearchDialog"] = lambda d: QDialog.DialogCode.Accepted
+            extra = self.extra_ids(1)[0]
+            from unittest import mock
+            with mock.patch("yugioh_gui.carddetail.CardSearchDialog.chosen_card_id",
+                            lambda _s: extra):
+                dlg._search_into(dlg.target_cb, "Ziel")
+            self.assertEqual(dlg.target_cb.currentData(), extra)
+            self.assertEqual(dlg.list.count(), 0)
+            self.assertIn("Zielkarte", dlg.list.hint())
+            # Doppelklick zeigt das Detail-Pop-up (kein Sprung aus dem Dialog).
+            dlg.show_card(hand["card_id"])
+            self.assertEqual(dlg._detail.current_id, hand["card_id"])
+            dlg._detail.close()
+            return QDialog.DialogCode.Accepted
+
+        self.ui.dialogs["SmallWorldDialog"] = handle
+        self._tool(view, "Small-World-Brücken…")
+        self.assertTrue(seen["deck"])
+
+    def test_deck_stats_dialog(self):
+        deck = self.own_deck()
+        view = self._view(deck)
+        seen = {}
+
+        def handle(dlg):
+            comp = ydb.deck_composition(self.db, deck)
+            cats = dict(dlg.charts["categories"].rows())
+            self.assertEqual(sum(cats.values()), comp["total"])
+            self.assertIn(f"<b>{comp['total']}</b>", dlg.summary.text())
+            dlg.zone_cb.setCurrentIndex(dlg.zone_cb.findText("Extra Deck"))
+            self.assertEqual(dlg.charts["levels"].rows(), [])
+            self.assertEqual(sum(n for _, n in dlg.charts["extra_kinds"].rows()),
+                             ydb.deck_counts(self.db, deck)["extra"])
+            dlg.zone_cb.setCurrentIndex(dlg.zone_cb.findText("Side Deck"))
+            seen["side"] = dlg.summary.text()
+            dlg.resize(500, 400)
+            dlg.grab()                    # malt die Balken einmal (QPainter)
+            return QDialog.DialogCode.Accepted
+
+        self.ui.dialogs["DeckStatsDialog"] = handle
+        self._tool(view, "Deck-Statistik…")
+        self.assertIn("side", seen)
+
+    def test_draw_calc_dialog(self):
+        deck = self.own_deck()
+        view = self._view(deck)
+        seen = {}
+
+        def handle(dlg):
+            size = ydb.deck_counts(self.db, deck)["main"]
+            self.assertEqual(dlg.n_deck.value(), size)
+            self.assertEqual(dlg.m.value(), 0)
+            first = dlg.cards.item(0)
+            first.setCheckState(Qt.CheckState.Checked)
+            copies = first.data(UR)
+            self.assertEqual(dlg.m.value(), copies)
+            dlg.n_seen.setValue(6)
+            dlg.k.setValue(1)
+            p = ydb.hypergeom_at_least(size, copies, 6)
+            from yugioh_gui.labels import pct
+            self.assertIn(pct(p), dlg.reveal_result.text())
+            dlg.b.setValue(10)
+            self.assertIn(pct(ydb.prob_keep_after_banish(size, copies, 10)),
+                          dlg.banish_result.text())
+            dlg.n_seen.setValue(size + 1)
+            seen["warn"] = dlg.reveal_result.text()
+            return QDialog.DialogCode.Accepted
+
+        self.ui.dialogs["DrawCalcDialog"] = handle
+        self._tool(view, "Aufdecken- & Verbannen-Rechner…")
+        self.assertIn("Prüfe die Werte", seen["warn"])
 
     def test_wish_shortages_and_star(self):
         a, b = self.unowned_ids(2)

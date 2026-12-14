@@ -10,7 +10,9 @@ import re
 import sqlite3
 from typing import Optional
 
-from .cards import PLAY_INFO_COLUMNS, deck_zone_for, play_info_from_row
+from .cards import (
+    PLAY_INFO_COLUMNS, card_category, deck_zone_for, play_info_from_row,
+)
 from .banlist import banlist_check_text, banlist_date, deck_banlist_issues
 from .schema import _conn, bound_sql, name_sort_key, owned_sql
 
@@ -432,6 +434,88 @@ def deck_counts(db_path: str, deck_id: int) -> dict:
         for r in rows:
             counts[r["zone"]] = int(r["n"])
         return counts
+
+
+def _ranked(counter: dict) -> list[tuple]:
+    """[(schluessel, n)] absteigend nach n, bei Gleichstand nach Schluessel."""
+    return sorted(counter.items(), key=lambda kv: (-kv[1], str(kv[0])))
+
+
+def deck_composition(db_path: str, deck_id: int, zones=("main",)) -> dict:
+    """Zusammensetzung eines Decks (Kopien gewichtet) fuer die Statistik.
+
+    Rueckgabe: {'total', 'categories': {monster, spell, trap, other},
+    'levels': [(stufe, n)] aufsteigend (nur Main-Deck-Monster -- Rang/Link
+    der Extra-Deck-Monster sind keine Stufe), 'extra_kinds': [(frame, n)]
+    (fusion/synchro/xyz/link), 'attributes', 'races', 'spell_kinds',
+    'trap_kinds', 'archetypes': [(name, n)] nach Haeufigkeit,
+    'no_archetype': n, 'avg_atk': float|None (Monster mit bekanntem ATK;
+    '?' = -1 zaehlt nicht), 'atk_unknown': Kopien mit ATK '?'}.
+    Werte bleiben englisch (API); die Anzeige uebersetzt."""
+    zones = tuple(zones)
+    marks = ",".join("?" * len(zones))
+    with _conn(db_path) as conn:
+        rows = conn.execute(
+            f"""SELECT c.type, c.frame_type, c.level, c.race, c.attribute,
+                       c.archetype, c.atk, SUM(dc.quantity) AS n
+                FROM deck_cards dc JOIN cards c ON c.id = dc.card_id
+                WHERE dc.deck_id = ? AND dc.zone IN ({marks})
+                GROUP BY dc.card_id""",
+            (deck_id, *zones),
+        ).fetchall()
+    cats = {"monster": 0, "spell": 0, "trap": 0, "other": 0}
+    levels: dict = {}
+    extra_kinds: dict = {}
+    attributes: dict = {}
+    races: dict = {}
+    spell_kinds: dict = {}
+    trap_kinds: dict = {}
+    archetypes: dict = {}
+    no_archetype = atk_sum = atk_n = atk_unknown = 0
+
+    def bump(d: dict, key, n: int) -> None:
+        if key is not None and key != "":
+            d[key] = d.get(key, 0) + n
+
+    for r in rows:
+        n = int(r["n"])
+        cat = card_category(r["type"])
+        cats[cat] += n
+        if r["archetype"]:
+            bump(archetypes, r["archetype"], n)
+        else:
+            no_archetype += n
+        if cat == "spell":
+            bump(spell_kinds, r["race"], n)
+        elif cat == "trap":
+            bump(trap_kinds, r["race"], n)
+        elif cat == "monster":
+            bump(attributes, r["attribute"], n)
+            bump(races, r["race"], n)
+            if deck_zone_for(r["frame_type"], r["type"] or "") == "extra":
+                frame = (r["frame_type"] or "").replace("_pendulum", "")
+                bump(extra_kinds, frame or "other", n)
+            elif r["level"] is not None:
+                bump(levels, int(r["level"]), n)
+            if r["atk"] is not None and r["atk"] >= 0:
+                atk_sum += r["atk"] * n
+                atk_n += n
+            elif r["atk"] is not None:
+                atk_unknown += n
+    return {
+        "total": sum(cats.values()),
+        "categories": cats,
+        "levels": sorted(levels.items()),
+        "extra_kinds": _ranked(extra_kinds),
+        "attributes": _ranked(attributes),
+        "races": _ranked(races),
+        "spell_kinds": _ranked(spell_kinds),
+        "trap_kinds": _ranked(trap_kinds),
+        "archetypes": _ranked(archetypes),
+        "no_archetype": no_archetype,
+        "avg_atk": atk_sum / atk_n if atk_n else None,
+        "atk_unknown": atk_unknown,
+    }
 
 
 def validate_deck(db_path: str, deck_id: int) -> list[tuple[bool, str]]:

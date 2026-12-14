@@ -3,7 +3,8 @@
 ZonePanel (Main/Extra/Side mit Bestands-Warnung '⚠ fehlt n') und
 DeckView: Deck-Auswahl mit den Menues "Deck" (Umbenennen, Kopieren,
 .ydk-Import/-Export, Loeschen) und "Werkzeuge" (Korpus, Vergleich,
-Einkaufsliste), EINE Knopfleiste unter den Zonen fuer die gewaehlte Karte
+Einkaufsliste, Deck-Statistik, Small World, Aufdecken-/Verbannen-
+Rechner), EINE Knopfleiste unter den Zonen fuer die gewaehlte Karte
 (aktive Zone = zuletzt angewaehlte), dazu die Kombo-Hilfe mit Kombos/
 Fahrplan/Vorschlaegen/Starthand/Hebel/Notizen (Deck-Notizen mit
 Auto-Speichern + Side-Plaene). Wirkt nach aussen nur ueber Callbacks
@@ -29,8 +30,9 @@ from . import navigation
 from .carddetail import CardDetailDialog, CardSearchDialog
 from .widgets import EmptyHintList, menu_button, section_label
 from .deck_dialogs import (
-    ComboFromDeckDialog, DeckCorpusDiffDialog, ReferenceDeckDialog,
-    ShoppingListDialog, SidePlanDialog, StarthandStatsDialog,
+    ComboFromDeckDialog, DeckCorpusDiffDialog, DeckStatsDialog,
+    DrawCalcDialog, ReferenceDeckDialog, ShoppingListDialog, SidePlanDialog,
+    SmallWorldDialog, StarthandStatsDialog,
 )
 from .exporting import (
     read_pdf_text, read_text_file, resolve_export_path, write_csv_file,
@@ -235,6 +237,15 @@ class DeckView(QWidget):
             ("Fehlende Karten auf die Wunschliste", self._wish_shortages,
              "Karten, die der Bestand für dieses Deck nicht deckt, auf die "
              "Wunschliste setzen (★)"),
+            None,
+            ("Deck-Statistik…", self._open_deck_stats,
+             "Kartenarten, Stufen, Eigenschaften, Typen und Archetypen als "
+             "Balken, dazu Ø ATK"),
+            ("Small-World-Brücken…", self._open_small_world,
+             "Welche Monster verbinden Handkarte und Ziel für Small World?"),
+            ("Aufdecken- & Verbannen-Rechner…", self._open_draw_calc,
+             "Chance auf Treffer beim Aufdecken (Prosperity) und darauf, dass "
+             "Zielkarten beim verdeckten Verbannen (Desires) übrig bleiben"),
         ))
         top.addWidget(QLabel("Deck:"))
         top.addWidget(self.deck_cb, stretch=1)
@@ -586,6 +597,31 @@ class DeckView(QWidget):
             )
             return
         DeckCorpusDiffDialog(self.repo, self.deck_id, self).exec()
+
+    def _open_deck_stats(self) -> None:
+        """Zusammensetzung des aktuellen Decks als Balken."""
+        if not self.repo.exists() or self.deck_id is None:
+            navigation.show_status("Kein Deck ausgewählt.")
+            return
+        dlg = DeckStatsDialog(self.repo, self.deck_id, self)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def _open_small_world(self) -> None:
+        """Small-World-Bruecken; ohne Deck ueber alle Karten."""
+        if not self.repo.exists():
+            return
+        dlg = SmallWorldDialog(self.repo, self.deck_id, self)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def _open_draw_calc(self) -> None:
+        """Aufdecken-/Verbannen-Rechner, mit dem aktuellen Deck vorbelegt."""
+        if not self.repo.exists():
+            return
+        dlg = DrawCalcDialog(self.repo, self.deck_id, self)
+        dlg.exec()
+        dlg.deleteLater()
 
     def _delete_deck(self) -> None:
         if self.deck_id is None:

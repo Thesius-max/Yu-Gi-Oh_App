@@ -44,8 +44,8 @@ from .images import (
 )
 from .notation import step_card_ids
 from .playtest_dialogs import (
-    _ComboPickDialog, _ComboStartDialog, _MaterialDialog, _PileDialog,
-    _RecordSaveDialog, _StatDialog, _TokenDialog, _TopDeckDialog,
+    _ComboPickDialog, _ComboStartDialog, _DrawChanceDialog, _MaterialDialog,
+    _PileDialog, _RecordSaveDialog, _StatDialog, _TokenDialog, _TopDeckDialog,
 )
 from .repository import CardRepository
 from .tasks import ImageLoader, ImageSignals
@@ -243,6 +243,10 @@ class PlayTestView(QWidget):
              "Gespeicherte Kombo: Bausteine in die Starthand, die Schritte "
              "als Begleiter neben dem Brett"),
             ("Kombo-Begleiter beenden", self.end_combo, ""),
+            None,
+            ("Zieh-Chancen…", self.show_draw_chances,
+             "Chance je Karte, sie in den nächsten Zügen zu ziehen — nur aus "
+             "den Kopienzahlen des Restdecks"),
         ))
         menu = self.practice_btn.menu()
         menu.addSeparator()
@@ -335,6 +339,8 @@ class PlayTestView(QWidget):
         zone("gy", 3, 6)
         zone("extra", 4, 0)
         zone("deck", 4, 6)
+        self._zones["deck"].setToolTip(
+            "Klick: eine Karte ziehen · Chancen je Karte: „Üben ▾ → Zieh-Chancen…“")
         board = QWidget()
         board.setLayout(grid)
         left.addWidget(board, alignment=Qt.AlignmentFlag.AlignHCenter)
@@ -1159,6 +1165,18 @@ class PlayTestView(QWidget):
             self._push_undo()
             self._draw_one()
             self._render()
+
+    def show_draw_chances(self) -> None:
+        """Zieh-Chancen je Karte im Restdeck. Uebergeben werden nur
+        Kopienzahlen (Counter) -- die Reihenfolge von me.deck bleibt
+        geheim, sonst wuerde die Anzeige spicken."""
+        deck = self.game.me.deck
+        if not deck:
+            navigation.show_status("Das Deck ist leer — nichts mehr zu ziehen.")
+            return
+        dlg = _DrawChanceDialog(collections.Counter(deck), self._names, self)
+        dlg.exec()
+        dlg.deleteLater()
 
     def shuffle(self) -> None:
         if self.game.me.deck:

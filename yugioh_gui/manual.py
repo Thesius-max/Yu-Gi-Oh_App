@@ -304,8 +304,9 @@ drei Zonen **Main / Extra / Side** mit **einer** Knopfleiste, rechts die
   Side-Plänen — gut, um eine Variante auszuprobieren), **Importieren…**,
   **Exportieren…** und **Deck löschen…**; das Menü
   **Werkzeuge ▾** enthält **Korpus…**, **Vergleich…**,
-  **Einkaufsliste…** (siehe unten) und **Fehlende Karten auf die
-  Wunschliste**: Karten, die dein Bestand für dieses Deck nicht deckt
+  **Einkaufsliste…**, **Deck-Statistik…**, **Small-World-Brücken…**,
+  **Aufdecken- & Verbannen-Rechner…** (alle siehe unten) und **Fehlende
+  Karten auf die Wunschliste**: Karten, die dein Bestand für dieses Deck nicht deckt
   („⚠ fehlt n“), kommen mit der Menge Bestand + Fehlmenge auf die
   Wunschliste (bestehende Wünsche werden nur erhöht). Wunschkarten tragen
   in den Zonen ein **★**.
@@ -402,6 +403,44 @@ Sammlung — als Druck ohne Set; Set, Sprache und Seltenheit trägst du im
 Sammlung-Tab über **Drucke** nach. Erfüllte Wünsche verschwinden dabei
 automatisch aus der Liste.
 
+## Deck-Statistik…
+
+**Werkzeuge ▾ → Deck-Statistik…** zeigt die Zusammensetzung des Decks als
+Balken — Kopien mitgezählt: Monster/Zauber/Fallen, die **Stufen-Kurve** der
+Main-Deck-Monster, Eigenschaften, Typen, Zauber- und Fallenarten, Fusion/
+Synchro/Xyz/Link im Extra Deck und die häufigsten **Archetypen**, dazu den
+**Ø ATK** der Monster (Monster mit ATK „?“ zählen dabei nicht). **Bereich**
+schaltet zwischen Main, Extra, Main + Extra und Side um.
+
+## Small-World-Brücken…
+
+**Werkzeuge ▾ → Small-World-Brücken…** sucht Brückenkarten für *Small
+World*: Du zeigst ein Monster aus der Hand, nimmst eine **Brücke** aus dem
+Deck, die mit ihm in **genau einer** Eigenschaft übereinstimmt (Typ,
+Eigenschaft, Stufe, ATK oder DEF), und darüber das **Ziel**, das wiederum
+mit der Brücke genau eine teilt. Hand und Ziel wählst du aus den
+Main-Deck-Monstern oder per **Suchen…** aus allen Karten. Jede Brücke nennt,
+welche Eigenschaft zu Hand und Ziel passt, wie oft sie im Deck liegt und ob
+du sie besitzt. Ohne Häkchen bei „Nur Brücken aus dem Main Deck“ sucht die
+App über alle Karten — gut, um eine fehlende Brücke zu finden. ATK/DEF „?“
+zählt nie als Übereinstimmung; Extra-Deck-Monster gehen nicht.
+
+## Aufdecken- & Verbannen-Rechner…
+
+**Werkzeuge ▾ → Aufdecken- & Verbannen-Rechner…** beantwortet zwei Fragen
+exakt (hypergeometrisch), mit dem aktuellen Deck vorbelegt — alle Werte
+kannst du frei ändern:
+
+- **Aufdecken oder ziehen:** Wie wahrscheinlich sind mindestens *k* deiner
+  Zielkopien unter *n* aufgedeckten Karten? (z. B. *Pot of Prosperity* mit
+  6, die Starthand mit 5/6.) Darunter steht die Verteilung „genau 0, 1, …“.
+- **Verdeckt verbannen:** Wie wahrscheinlich bleibt mindestens eine
+  Zielkopie im Stapel, wenn *b* Karten verdeckt verbannt werden? (z. B.
+  *Pot of Desires* mit 10; für *Pot of Extravagance* als Stapel das Extra
+  Deck eintragen.)
+
+Zielkarten kreuzt du in der Liste an — ihre Kopien werden addiert.
+
 ## Kombo-Hilfe (rechte Box)
 
 Sechs Reiter:
@@ -459,7 +498,11 @@ vorn. Dauerhaft bleibt nur, was du mit dem **Kombo-Recorder** (siehe unten)
 ausdrücklich als Kombo speicherst.
 
 Im Menü **Üben ▾** findest du den **Kombo-Begleiter** und **Side-Plan**
-(siehe unten).
+(siehe unten) sowie **Zieh-Chancen…**: je Karte, die noch im Deck liegt, die
+Chance, sie in den nächsten 1–10 Zügen zu ziehen; markierst du mehrere
+Zeilen, steht darunter die Chance auf mindestens eine davon. Gerechnet wird
+nur aus den **Kopienzahlen** des Restdecks — die gemischte Reihenfolge
+verrät die Anzeige nicht.
 
 Das Brett **passt sich der Fenstergröße an**: Karten und Zonen werden so
 groß, dass Brett und Hand ohne Scrollen sichtbar sind; die Reihen des

@@ -17,9 +17,10 @@ import sqlite3
 from typing import Iterable, Optional
 
 from .banlist import ban_limit, banlist_status
+from .cards import _extra_monster_sql
 from .combos import COMBO_ROLES, deck_role_summary
 from .decks import MAX_COPIES, deck_counts
-from .schema import _conn, name_sort_key
+from .schema import _conn, name_sort_key, owned_sql
 
 
 # ---------------------------------------------------------------------------
@@ -377,6 +378,163 @@ def simulate_opening_hands(
         ),
         "brick_examples": bricks,
     })
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Rechner: Aufdecken/Verbannen, Zieh-Chancen, Small-World-Bruecken
+# ---------------------------------------------------------------------------
+
+def hypergeom_distribution(
+    population: int, successes: int, draws: int
+) -> list[float]:
+    """P(genau k Erfolge) fuer k = 0 .. min(successes, draws) beim Ziehen
+    ohne Zuruecklegen. Eingaben gekappt wie hypergeom_at_least; Summe = 1."""
+    population = max(0, population)
+    successes = max(0, min(successes, population))
+    draws = max(0, min(draws, population))
+    if population == 0:
+        return [1.0]
+    total = math.comb(population, draws)
+    return [
+        math.comb(successes, k) * math.comb(population - successes, draws - k)
+        / total
+        for k in range(min(successes, draws) + 1)
+    ]
+
+
+def prob_keep_after_banish(
+    population: int, copies: int, banished: int, min_left: int = 1
+) -> float:
+    """Wahrscheinlichkeit, dass nach dem Verbannen von 'banished' zufaelligen
+    verdeckten Karten aus 'population' noch mindestens 'min_left' der
+    'copies' Zielkopien uebrig sind (Pot of Desires/Extravagance).
+    Verbannt werden X ~ hypergeometrisch; uebrig = copies - X, also
+    P(X <= copies - min_left). Unsinn wird gekappt wie ueberall."""
+    population = max(0, population)
+    copies = max(0, min(copies, population))
+    if min_left <= 0:
+        return 1.0
+    if copies < min_left:
+        return 0.0
+    return 1.0 - hypergeom_at_least(
+        population, copies, banished, copies - min_left + 1)
+
+
+def draw_chances(remaining: dict, draws: int) -> dict:
+    """Je Schluessel (Karte) P(>= 1 Kopie in den naechsten 'draws' Zuegen)
+    aus den reinen KOPIENZAHLEN des Restdecks ({schluessel: kopien}).
+    Die tatsaechliche Reihenfolge eines gemischten Decks geht bewusst nicht
+    ein -- sonst wuerde die Anzeige spicken."""
+    population = sum(max(0, n) for n in remaining.values())
+    return {key: hypergeom_at_least(population, max(0, n), draws)
+            for key, n in remaining.items()}
+
+
+# Small World: Eigenschaften, von denen je Schritt GENAU EINE uebereinstimmt.
+SMALL_WORLD_PROPS = ("race", "attribute", "level", "atk", "def")
+
+
+def _sw_eq(a: str, b: str, col: str) -> str:
+    """SQL: 1, wenn die Eigenschaft gleich ist, sonst 0. NULL und ATK/DEF
+    '?' (gespeichert als -1) stimmen nie ueberein."""
+    if col in ("atk", "def"):
+        return f"COALESCE({a}.{col} = {b}.{col} AND {a}.{col} >= 0, 0)"
+    return f"COALESCE({a}.{col} = {b}.{col}, 0)"
+
+
+def _sw_matches(a: str, b: str) -> str:
+    return "(" + " + ".join(_sw_eq(a, b, p) for p in SMALL_WORLD_PROPS) + ")"
+
+
+def _sw_which(a: str, b: str) -> str:
+    """SQL: Name der (ersten) uebereinstimmenden Eigenschaft."""
+    whens = " ".join(f"WHEN {_sw_eq(a, b, p)} THEN '{p}'"
+                     for p in SMALL_WORLD_PROPS)
+    return f"CASE {whens} END"
+
+
+def _sw_eligible(alias: str) -> str:
+    """SQL: Main-Deck-Monster mit Stufe (nur die nimmt Small World)."""
+    return (f"({alias}.type LIKE '%Monster%' AND NOT {_extra_monster_sql(alias)}"
+            f" AND {alias}.level IS NOT NULL)")
+
+
+def small_world_candidates(db_path: str, deck_id: int) -> list[dict]:
+    """Main-Deck-Monster mit Stufe im Main Deck eines Decks (Kandidaten fuer
+    Hand- und Zielkarte): [{'card_id', 'name', 'copies'}], nach Name."""
+    with _conn(db_path) as conn:
+        rows = conn.execute(
+            f"""SELECT c.id AS card_id, COALESCE(c.name_de, c.name) AS name,
+                       SUM(dc.quantity) AS copies
+                FROM deck_cards dc JOIN cards c ON c.id = dc.card_id
+                WHERE dc.deck_id = ? AND dc.zone = 'main' AND {_sw_eligible('c')}
+                GROUP BY c.id
+                ORDER BY sortkey(COALESCE(c.name_de, c.name)),
+                         COALESCE(c.name_de, c.name)""",
+            (deck_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def small_world_bridges(
+    db_path: str, hand_id: int, target_id: int, deck_id: Optional[int] = None
+) -> dict:
+    """Brueckenkarten fuer Small World: Handmonster -> Bruecke -> Ziel, je
+    Schritt GENAU EINE Uebereinstimmung aus Typ, Eigenschaft, Stufe, ATK,
+    DEF. Nur Main-Deck-Monster mit Stufe; NULL und '?' zaehlen nie.
+    Ohne deck_id ueber alle Karten, mit deck_id nur dessen Main Deck.
+
+    Rueckgabe: {'hand': karte|None, 'target': karte|None,
+    'problem': Text|None, 'bridges': [{'card_id', 'name', 'race',
+    'attribute', 'level', 'atk', 'def', 'hand_match', 'target_match',
+    'copies' (im Deck, sonst None), 'owned'}]} -- 'hand_match'/
+    'target_match' nennen die Eigenschaft (Schluessel aus
+    SMALL_WORLD_PROPS); die Anzeige uebersetzt sie."""
+    cols = ("c.id AS card_id, COALESCE(c.name_de, c.name) AS name, c.race, "
+            "c.attribute, c.level, c.atk, c.def")
+    result = {"hand": None, "target": None, "problem": None, "bridges": []}
+    with _conn(db_path) as conn:
+        for key, cid in (("hand", hand_id), ("target", target_id)):
+            row = conn.execute(
+                f"SELECT {cols}, {_sw_eligible('c')} AS ok FROM cards c "
+                f"WHERE c.id = ?", (cid,)).fetchone()
+            if row is None:
+                result["problem"] = "Karte nicht gefunden."
+                return result
+            card = dict(row)
+            ok = bool(card.pop("ok"))
+            result[key] = card
+            if not ok:
+                role = "Handkarte" if key == "hand" else "Zielkarte"
+                result["problem"] = (
+                    f"{role} „{card['name']}“ ist kein Main-Deck-Monster mit "
+                    "Stufe — Small World nimmt nur solche.")
+                return result
+        deck_filter, deck_args, copies_sql = "", (), "NULL"
+        if deck_id is not None:
+            deck_filter = ("AND b.id IN (SELECT card_id FROM deck_cards "
+                           "WHERE deck_id = ? AND zone = 'main')")
+            deck_args = (deck_id,)
+            copies_sql = ("(SELECT SUM(quantity) FROM deck_cards WHERE "
+                          "deck_id = ? AND zone = 'main' AND card_id = b.id)")
+        rows = conn.execute(
+            f"""SELECT b.id AS card_id, COALESCE(b.name_de, b.name) AS name,
+                       b.race, b.attribute, b.level, b.atk, b.def,
+                       {_sw_which('h', 'b')} AS hand_match,
+                       {_sw_which('b', 't')} AS target_match,
+                       {copies_sql} AS copies,
+                       {owned_sql('b.id')} AS owned
+                FROM cards b, cards h, cards t
+                WHERE h.id = ? AND t.id = ? AND {_sw_eligible('b')}
+                  AND {_sw_matches('h', 'b')} = 1
+                  AND {_sw_matches('b', 't')} = 1
+                  {deck_filter}
+                ORDER BY sortkey(COALESCE(b.name_de, b.name)),
+                         COALESCE(b.name_de, b.name)""",
+            (*deck_args, hand_id, target_id, *deck_args),
+        ).fetchall()
+    result["bridges"] = [dict(r) for r in rows]
     return result
 
 

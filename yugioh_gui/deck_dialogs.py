@@ -8,6 +8,10 @@ Vergleich Main+Extra gegen eine Referenz-Liste) und ShoppingListDialog
 (fehlende Karten ueber alle eigenen Decks, mit Export), SidePlanDialog
 (je Matchup Karten rein/raus mit Live-Pruefung) und StarthandStatsDialog
 (Monte-Carlo-Statistik der Startbarkeit je Kombo-Linie).
+
+Werkzeug-Dialoge: SmallWorldDialog (Brueckenkarten Hand -> Bruecke ->
+Ziel), DeckStatsDialog (Zusammensetzung als Balken) und DrawCalcDialog
+(allgemeiner Aufdecken-/Verbannen-Rechner, mit dem Deck vorbelegt).
 """
 
 from __future__ import annotations
@@ -17,21 +21,27 @@ import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QFileDialog,
-    QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
-    QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog,
+    QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
+    QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
+    QTextBrowser, QVBoxLayout, QWidget
 )
 
 import yugioh_db as ydb
 
 from . import navigation
+from .carddetail import CardDetailDialog, CardSearchDialog
 from .exporting import (
     resolve_export_path, write_csv_file, write_text_file, write_text_pdf
 )
-from .labels import ZONE_LABELS, import_report_lines, pct
+from .labels import (
+    ATTR_DE, CATEGORY_DE, CATEGORY_ORDER, RACE_DE, SPELL_KIND_DE,
+    TRAP_KIND_DE, ZONE_LABELS, import_report_lines, monster_stats_text, pct,
+    small_world_match_text,
+)
 from .repository import CardRepository
-from .widgets import section_label
+from .widgets import BarChart, EmptyHintList, section_label, set_section_text
 
 
 class ComboFromDeckDialog(QDialog):
@@ -907,3 +917,380 @@ class BanlistDialog(QDialog):
         item = self.table.item(row, 1)
         if item is not None:
             navigation.open_card(item.data(Qt.ItemDataRole.UserRole))
+
+
+# ---------------------------------------------------------------------------
+# Werkzeuge: Small World, Deck-Statistik, Aufdecken-/Verbannen-Rechner
+# ---------------------------------------------------------------------------
+
+class _CardDetailMixin:
+    """Doppelklick auf eine Karte -> read-only Detail-Pop-up (eine Instanz
+    je Dialog). Ein modaler Werkzeug-Dialog kann nicht in den Suche-Tab
+    springen, darum das Pop-up statt navigation.open_card."""
+
+    _detail: CardDetailDialog | None = None
+
+    def show_card(self, card_id) -> None:
+        if card_id is None:
+            return
+        if self._detail is None:
+            self._detail = CardDetailDialog(self.repo, self)
+        self._detail.load(card_id)
+        self._detail.show()
+        self._detail.raise_()
+
+
+class SmallWorldDialog(_CardDetailMixin, QDialog):
+    """Small-World-Brueckenfinder: Handmonster und Ziel waehlen (aus dem
+    Main Deck oder per Suche), Ergebnis sind Bruecken mit GENAU EINER
+    Uebereinstimmung zu beiden -- je Bruecke steht, welche."""
+
+    def __init__(self, repo: CardRepository, deck_id: int | None = None,
+                 parent=None):
+        super().__init__(parent)
+        self.repo = repo
+        self.deck_id = deck_id
+        self.result: dict = {}
+        self.setWindowTitle("Small-World-Brücken")
+        self.resize(600, 560)
+        v = QVBoxLayout(self)
+        intro = QLabel(
+            "Small World: ein Monster aus der Hand zeigen, ein Monster aus dem "
+            "Deck als Brücke zeigen, dann das Ziel aus dem Deck nehmen — je "
+            "Schritt muss <b>genau eine</b> Eigenschaft gleich sein (Typ, "
+            "Eigenschaft, Stufe, ATK oder DEF).")
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        cands = (ydb.small_world_candidates(repo.db_path, deck_id)
+                 if deck_id is not None else [])
+        form = QFormLayout()
+        self.hand_cb, hand_row = self._picker_row(cands, "Handkarte wählen")
+        self.target_cb, target_row = self._picker_row(cands, "Zielkarte wählen")
+        if self.target_cb.count() > 1:
+            self.target_cb.setCurrentIndex(1)
+        form.addRow("Hand:", hand_row)
+        form.addRow("Ziel:", target_row)
+        v.addLayout(form)
+        self.deck_only = QCheckBox("Nur Brücken aus dem Main Deck dieses Decks")
+        self.deck_only.setChecked(deck_id is not None)
+        self.deck_only.setEnabled(deck_id is not None)
+        self.deck_only.toggled.connect(self.recompute)
+        v.addWidget(self.deck_only)
+        self.head = section_label("Brücken")
+        v.addWidget(self.head)
+        self.list = EmptyHintList("Hand- und Zielkarte wählen.")
+        self.list.setWordWrap(True)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.list.itemDoubleClicked.connect(
+            lambda it: self.show_card(it.data(Qt.ItemDataRole.UserRole)))
+        v.addWidget(self.list, stretch=1)
+        self.note = QLabel()
+        self.note.setObjectName("HintLabel")
+        self.note.setWordWrap(True)
+        v.addWidget(self.note)
+        close = QPushButton("Schließen")
+        close.clicked.connect(self.accept)
+        v.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+        self.hand_cb.currentIndexChanged.connect(self.recompute)
+        self.target_cb.currentIndexChanged.connect(self.recompute)
+        self.recompute()
+
+    def _picker_row(self, cands: list[dict], title: str):
+        cb = QComboBox()
+        # Lange Kartennamen duerfen den Dialog nicht ueber 821 px treiben.
+        cb.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        cb.setMinimumContentsLength(18)
+        for c in cands:
+            cb.addItem(c["name"], c["card_id"])
+        btn = QPushButton("Suchen…")
+        btn.setToolTip("Beliebige Karte aus der Datenbank wählen")
+        btn.clicked.connect(lambda: self._search_into(cb, title))
+        row = QHBoxLayout()
+        row.addWidget(cb, stretch=1)
+        row.addWidget(btn)
+        return cb, row
+
+    def _search_into(self, cb: QComboBox, title: str) -> None:
+        dlg = CardSearchDialog(self.repo, self, title=title, ok_text="Übernehmen")
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.set_card(cb, dlg.chosen_card_id())
+
+    def set_card(self, cb: QComboBox, card_id) -> None:
+        """Karte im Waehler setzen (fehlt sie, wird sie angehaengt)."""
+        if card_id is None:
+            return
+        idx = cb.findData(card_id)
+        if idx < 0:
+            card = self.repo.get_card(card_id)
+            cb.addItem((card["name_de"] or card["name"]) if card else str(card_id),
+                       card_id)
+            idx = cb.count() - 1
+        cb.setCurrentIndex(idx)
+
+    def recompute(self, *_a) -> None:
+        self.list.clear()
+        self.note.setText("")
+        hand, target = self.hand_cb.currentData(), self.target_cb.currentData()
+        if hand is None or target is None:
+            self.list.set_hint(
+                "Hand- und Zielkarte wählen — „Suchen…“ findet jede Karte."
+                if self.deck_id is None else
+                "Keine Monster mit Stufe im Main Deck — „Suchen…“ findet jede Karte.")
+            set_section_text(self.head, "Brücken")
+            return
+        deck = self.deck_id if self.deck_only.isChecked() else None
+        res = ydb.small_world_bridges(self.repo.db_path, hand, target, deck)
+        self.result = res
+        if res["problem"]:
+            self.list.set_hint(res["problem"])
+            set_section_text(self.head, "Brücken")
+            return
+        self.note.setText(
+            f"Hand: {monster_stats_text(res['hand'])}  →  "
+            f"Ziel: {monster_stats_text(res['target'])}")
+        self.list.set_hint(
+            "Keine Brücke im Main Deck." if deck is not None
+            else "Keine Brücke — keine Karte teilt mit beiden genau eine Eigenschaft.")
+        owned = 0
+        for b in res["bridges"]:
+            via = (f"Hand ↔ {small_world_match_text(b['hand_match'], b)}  ·  "
+                   f"Ziel ↔ {small_world_match_text(b['target_match'], b)}")
+            extra = []
+            if b["copies"]:
+                extra.append(f"{b['copies']}× im Deck")
+            extra.append(f"besessen {b['owned']}" if b["owned"] else "nicht im Besitz")
+            owned += bool(b["owned"])
+            item = QListWidgetItem(f"{b['name']}\n    {via}  ·  {', '.join(extra)}")
+            item.setData(Qt.ItemDataRole.UserRole, b["card_id"])
+            item.setToolTip(monster_stats_text(b))
+            self.list.addItem(item)
+        n = len(res["bridges"])
+        set_section_text(self.head, f"Brücken ({n})",
+                         f"{owned} davon besessen · Doppelklick zeigt die Karte")
+
+
+def _named(rows, table: dict | None = None) -> list[tuple[str, int]]:
+    return [((table or {}).get(k, k), n) for k, n in rows]
+
+
+_EXTRA_KIND_DE = {"fusion": "Fusion", "synchro": "Synchro", "xyz": "Xyz",
+                  "link": "Link", "other": "Sonstige"}
+
+# Zonen-Auswahl der Statistik: (Beschriftung, Zonen).
+_STATS_ZONES = (
+    ("Main Deck", ("main",)),
+    ("Extra Deck", ("extra",)),
+    ("Main + Extra", ("main", "extra")),
+    ("Side Deck", ("side",)),
+)
+
+
+class DeckStatsDialog(QDialog):
+    """Zusammensetzung eines Decks als Balken: Kartenarten, Stufen-Kurve,
+    Eigenschaften, Typen, Zauber-/Fallenarten, Archetypen, Ø ATK."""
+
+    TOP_ARCHETYPES = 8
+
+    def __init__(self, repo: CardRepository, deck_id: int, parent=None):
+        super().__init__(parent)
+        self.repo = repo
+        self.deck_id = deck_id
+        self.comp: dict = {}
+        self.setWindowTitle("Deck-Statistik")
+        self.resize(640, 600)
+        v = QVBoxLayout(self)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Bereich:"))
+        self.zone_cb = QComboBox()
+        for label, zones in _STATS_ZONES:
+            self.zone_cb.addItem(label, zones)
+        self.zone_cb.currentIndexChanged.connect(self.recompute)
+        row.addWidget(self.zone_cb)
+        row.addStretch()
+        v.addLayout(row)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        v.addWidget(self.summary)
+        self.charts: dict[str, BarChart] = {}
+        self._heads: dict[str, tuple[QLabel, str]] = {}
+        body = QWidget()
+        grid = QGridLayout(body)
+        grid.setContentsMargins(0, 0, 4, 0)
+        layout = (("categories", "Kartenarten"), ("levels", "Stufen (Monster)"),
+                  ("attributes", "Eigenschaften"), ("races", "Typen"),
+                  ("spell_kinds", "Zauber"), ("trap_kinds", "Fallen"),
+                  ("extra_kinds", "Extra Deck"), ("archetypes", "Archetypen"))
+        for i, (key, title) in enumerate(layout):
+            box = QVBoxLayout()
+            head = section_label(title)
+            self._heads[key] = (head, title)
+            chart = BarChart("keine")
+            self.charts[key] = chart
+            box.addWidget(head)
+            box.addWidget(chart)
+            box.addStretch()
+            grid.addLayout(box, i // 2, i % 2)
+        grid.setRowStretch(len(layout) // 2, 1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidget(body)
+        v.addWidget(scroll, stretch=1)
+        close = QPushButton("Schließen")
+        close.clicked.connect(self.accept)
+        v.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+        self.recompute()
+
+    def recompute(self, *_a) -> None:
+        zones = self.zone_cb.currentData()
+        c = ydb.deck_composition(self.repo.db_path, self.deck_id, zones)
+        self.comp = c
+        cats = c["categories"]
+        self.charts["categories"].set_data(
+            [(CATEGORY_DE[k], cats[k]) for k in CATEGORY_ORDER if cats[k]])
+        self.charts["levels"].set_data(
+            [(f"★{lv}", n) for lv, n in c["levels"]])
+        self.charts["attributes"].set_data(_named(c["attributes"], ATTR_DE))
+        self.charts["races"].set_data(_named(c["races"], RACE_DE))
+        self.charts["spell_kinds"].set_data(_named(c["spell_kinds"], SPELL_KIND_DE))
+        self.charts["trap_kinds"].set_data(_named(c["trap_kinds"], TRAP_KIND_DE))
+        self.charts["extra_kinds"].set_data(_named(c["extra_kinds"], _EXTRA_KIND_DE))
+        arch = c["archetypes"][:self.TOP_ARCHETYPES]
+        rest = sum(n for _, n in c["archetypes"][self.TOP_ARCHETYPES:])
+        rows = list(arch) + ([("weitere", rest)] if rest else [])
+        if c["no_archetype"]:
+            rows.append(("ohne Archetyp", c["no_archetype"]))
+        self.charts["archetypes"].set_data(rows)
+        for key, chart in self.charts.items():
+            n = sum(x for _, x in chart.rows())
+            head, title = self._heads[key]
+            set_section_text(head, title, f"{n} Karten" if n else "")
+        if not c["total"]:
+            self.summary.setText("Dieser Bereich ist leer.")
+            return
+        parts = [f"<b>{c['total']}</b> Karten",
+                 " · ".join(f"{CATEGORY_DE[k]} {cats[k]}"
+                            for k in CATEGORY_ORDER if cats[k])]
+        if c["avg_atk"] is not None:
+            parts.append(f"Ø ATK der Monster <b>{c['avg_atk']:.0f}</b>"
+                         + (f" (ohne {c['atk_unknown']}× ATK ?)"
+                            if c["atk_unknown"] else ""))
+        self.summary.setText(" — ".join(parts))
+
+
+class DrawCalcDialog(QDialog):
+    """Allgemeiner Rechner fuer Aufdecken/Ziehen (P(>= k Zielkopien unter n
+    Karten)) und Verbannen (P(>= 1 Zielkopie bleibt nach b verdeckt
+    verbannten Karten)). Mit dem Deck vorbelegt, alle Werte frei."""
+
+    def __init__(self, repo: CardRepository, deck_id: int | None = None,
+                 parent=None):
+        super().__init__(parent)
+        self.repo = repo
+        self.setWindowTitle("Aufdecken- & Verbannen-Rechner")
+        self.resize(560, 640)
+        v = QVBoxLayout(self)
+        cards = (ydb.deck_main_cards(repo.db_path, deck_id)
+                 if deck_id is not None else [])
+        size = sum(c["copies"] for c in cards) or 40
+        top = QFormLayout()
+        self.n_deck = QSpinBox()
+        self.n_deck.setRange(1, 100)
+        self.n_deck.setValue(size)
+        self.n_deck.setToolTip("Karten im Stapel, aus dem aufgedeckt, gezogen "
+                               "oder verbannt wird (Main Deck; für "
+                               "Extravagance das Extra Deck)")
+        top.addRow("Karten im Stapel:", self.n_deck)
+        v.addLayout(top)
+        v.addWidget(section_label(
+            "Zielkarten", "ankreuzen — die Kopien werden addiert"))
+        self.cards = EmptyHintList("Kein Deck — Zielkopien unten eintragen.")
+        for c in cards:
+            item = QListWidgetItem(f"{c['copies']}× {c['name']}")
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            item.setData(Qt.ItemDataRole.UserRole, c["copies"])
+            self.cards.addItem(item)
+        self.cards.itemChanged.connect(self._sum_checked)
+        self.cards.setMinimumHeight(5 * (self.fontMetrics().height() + 6))
+        v.addWidget(self.cards, stretch=1)
+        form = QFormLayout()
+        self.m = QSpinBox()
+        self.m.setRange(0, 100)
+        self.m.setValue(3 if not cards else 0)
+        form.addRow("Zielkopien im Stapel:", self.m)
+        v.addLayout(form)
+
+        reveal = QGroupBox("Aufdecken oder ziehen")
+        rf = QFormLayout(reveal)
+        self.n_seen = QSpinBox()
+        self.n_seen.setRange(0, 100)
+        self.n_seen.setValue(6)
+        self.n_seen.setToolTip("z. B. 6 bei Pot of Prosperity, 5 für die "
+                               "Starthand als First, 6 als Second")
+        self.k = QSpinBox()
+        self.k.setRange(1, 100)
+        self.k.setValue(1)
+        rf.addRow("Aufgedeckte Karten:", self.n_seen)
+        rf.addRow("Mindestens Treffer:", self.k)
+        self.reveal_result = QLabel()
+        self.reveal_result.setWordWrap(True)
+        rf.addRow(self.reveal_result)
+        v.addWidget(reveal)
+
+        banish = QGroupBox("Verdeckt verbannen")
+        bf = QFormLayout(banish)
+        self.b = QSpinBox()
+        self.b.setRange(0, 100)
+        self.b.setValue(10)
+        self.b.setToolTip("z. B. 10 bei Pot of Desires, 3 oder 6 bei "
+                          "Pot of Extravagance (aus dem Extra Deck)")
+        bf.addRow("Verbannte Karten:", self.b)
+        self.banish_result = QLabel()
+        self.banish_result.setWordWrap(True)
+        bf.addRow(self.banish_result)
+        v.addWidget(banish)
+
+        close = QPushButton("Schließen")
+        close.clicked.connect(self.accept)
+        v.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+        for spin in (self.n_deck, self.m, self.n_seen, self.k, self.b):
+            spin.valueChanged.connect(self.recompute)
+        self.recompute()
+
+    def _sum_checked(self, *_a) -> None:
+        total = sum(
+            self.cards.item(i).data(Qt.ItemDataRole.UserRole)
+            for i in range(self.cards.count())
+            if self.cards.item(i).checkState() == Qt.CheckState.Checked)
+        self.m.setValue(total)
+
+    def recompute(self, *_a) -> None:
+        n_deck, m = self.n_deck.value(), self.m.value()
+        n, k, b = self.n_seen.value(), self.k.value(), self.b.value()
+        problems = []
+        if m > n_deck:
+            problems.append("mehr Zielkopien als Karten im Stapel")
+        if n > n_deck:
+            problems.append("mehr aufgedeckte Karten als im Stapel")
+        if b > n_deck:
+            problems.append("mehr verbannte Karten als im Stapel")
+        if problems:
+            warn = "Prüfe die Werte: " + ", ".join(problems) + "."
+            self.reveal_result.setText(warn)
+            self.banish_result.setText(warn)
+            return
+        p = ydb.hypergeom_at_least(n_deck, m, n, k)
+        dist = ydb.hypergeom_distribution(n_deck, m, n)
+        shown = " · ".join(f"genau {i}: {pct(q)}" for i, q in enumerate(dist[:4]))
+        self.reveal_result.setText(
+            f"P(≥ {k} von {m} Zielkopien unter {n} Karten) = <b>{pct(p)}</b>"
+            f" — in etwa {round(p * 100)} von 100 Fällen.<br>{shown}")
+        keep = ydb.prob_keep_after_banish(n_deck, m, b)
+        hit = ydb.hypergeom_at_least(n_deck, m, b, max(m, 1))
+        self.banish_result.setText(
+            f"P(≥ 1 Zielkopie bleibt im Stapel) = <b>{pct(keep)}</b>"
+            + (f" · alle Zielkopien verbannt: {pct(hit)}" if m else ""))
