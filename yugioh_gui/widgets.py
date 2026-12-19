@@ -12,6 +12,10 @@ Einzeilige Formular-Beschriftungen ("Deck:", "Rolle:") bleiben QLabels.
 help_button / with_help: kleines „?“, das per navigation.open_manual in
 den passenden Handbuch-Abschnitt springt (Tooltip sagt, wohin).
 
+action_button: Knopf, der einer QAction folgt (Text, Tooltip, aktiv) und
+sie ausloest -- so speisen Knopfleiste und Rechtsklick-Menue dieselbe
+Aktionsquelle, statt Beschriftungen doppelt zu pflegen.
+
 menu_button: Knopf mit Aufklappmenue ("Deck ▾"), Menue mit dem Knopf als
 Eltern (Aktionen per findChildren auffindbar).
 
@@ -28,7 +32,7 @@ from __future__ import annotations
 import html
 
 from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QAction, QColor, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
     QPushButton, QSizePolicy, QToolButton, QWidget,
@@ -110,6 +114,22 @@ def with_help(widget: QWidget, topic: str) -> QHBoxLayout:
     row.addWidget(widget, stretch=1)
     row.addWidget(help_button(topic), alignment=Qt.AlignmentFlag.AlignTop)
     return row
+
+
+def action_button(action: QAction) -> QPushButton:
+    """QPushButton als Spiegel von 'action': Klick loest sie aus, Text/
+    Tooltip/Aktivierung folgen ihr bei jeder Aenderung."""
+    btn = QPushButton()
+
+    def sync() -> None:
+        btn.setText(action.text())
+        btn.setToolTip(action.toolTip())
+        btn.setEnabled(action.isEnabled())
+
+    sync()
+    action.changed.connect(sync)
+    btn.clicked.connect(lambda: action.trigger())
+    return btn
 
 
 def menu_button(text: str, entries) -> QPushButton:

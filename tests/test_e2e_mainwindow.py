@@ -805,7 +805,7 @@ class ShortcutAndViewFlowTests(E2ETestCase):
         w = self.window()
         w.show()
         self.assertEqual(sorted(w.shortcuts),
-                         sorted([f"Ctrl+{i}" for i in range(1, 8)] + ["Ctrl+F"]))
+                         sorted([f"Ctrl+{i}" for i in range(1, 8)] + ["Ctrl+F", "Ctrl+K"]))
         w.shortcuts["Ctrl+2"].activated.emit()
         self.assertIs(w.tabs.currentWidget(), w.collection_view)
         w.shortcuts["Ctrl+F"].activated.emit()
@@ -942,6 +942,71 @@ class SearchFilterFlowTests(E2ETestCase):
         self.assertEqual(sv.archetype(), "Sky Striker")
         sv.arch_cb.setEditText("gibt es nicht")
         self.assertIsNone(sv.archetype())
+
+
+class CommandPaletteFlowTests(E2ETestCase):
+    """Strg+K: Befehlspalette ueber Menues, „▾“-Knoepfe, Tab-Befehle und
+    Karten; der Befehl laeuft im zugehoerigen Tab."""
+
+    def _palette(self, w, query, pick):
+        """Palette per Kuerzel oeffnen, 'query' tippen, Eintrag waehlen."""
+        seen = {}
+
+        def handle(dlg):
+            dlg.search.setText(query)
+            seen["titles"] = dlg.titles()
+            seen["contexts"] = [c.context for c in dlg.shown]
+            if pick is None:
+                return QDialog.DialogCode.Rejected
+            dlg.list.setCurrentRow(seen["titles"].index(pick))
+            dlg.accept_current()
+            return QDialog.DialogCode.Accepted
+        self.ui.dialogs["CommandPalette"] = handle
+        w.shortcuts["Ctrl+K"].activated.emit()
+        return seen
+
+    def test_menu_action_runs_in_its_tab(self):
+        w = self.window()
+        deck = self.use_deck(w)
+        w.tabs.setCurrentWidget(w.search_view)
+        opened = []
+        self.ui.dialogs["DeckStatsDialog"] = lambda d: (
+            opened.append(d.deck_id), QDialog.DialogCode.Accepted)[1]
+        seen = self._palette(w, "statistik", "Deck-Statistik…")
+        self.assertEqual(seen["titles"][0], "Deck-Statistik…")
+        self.assertIn("Deck › Werkzeuge", seen["contexts"])
+        self.assertIs(w.tabs.currentWidget(), w.deck_view)
+        self.assertEqual(opened, [deck])
+
+    def test_view_command_tab_switch_and_menubar(self):
+        w = self.window()
+        self.use_deck(w)
+        start = len(w.playtest_view.game.me.hand)
+        self._palette(w, "karte ziehen", "Karte ziehen")
+        self.assertIs(w.tabs.currentWidget(), w.playtest_view)
+        self.assertEqual(len(w.playtest_view.game.me.hand), start + 1)
+        self._palette(w, "gehe sammlung", "Gehe zu: Sammlung")
+        self.assertIs(w.tabs.currentWidget(), w.collection_view)
+        # Menueleiste ist dabei, der Paletten-Eintrag selbst nicht.
+        seen = self._palette(w, "", None)
+        self.assertIn("Auf Updates prüfen", seen["titles"])
+        self.assertNotIn("Befehle suchen…", seen["titles"])
+        self.assertIn("Aufdecken- & Verbannen-Rechner…", seen["titles"])
+
+    def test_card_hits_open_details(self):
+        w = self.window()
+        card = self.translated_card()
+        name = self.display_name(card)
+        opened = []
+        with mock.patch.object(w, "open_card_detail", opened.append):
+            # Patch greift nur fuer neue Bindungen: Palette nimmt die Methode
+            # bei jedem Oeffnen frisch vom Fenster.
+            seen = self._palette(w, name, name)
+        self.assertIn(name, seen["titles"])
+        self.assertEqual(seen["contexts"][seen["titles"].index(name)], "Karte")
+        self.assertEqual(opened, [card])
+        seen = self._palette(w, "zzzz gibt es nicht", None)
+        self.assertEqual(seen["titles"], [])
 
 
 class ManualJumpFlowTests(E2ETestCase):

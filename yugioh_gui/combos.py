@@ -675,6 +675,17 @@ class ComboView(QWidget):
 
     # -- Aktionen -----------------------------------------------------------
 
+    def palette_commands(self) -> list[tuple]:
+        """Befehle fuer die Befehlspalette (Strg+K) ausserhalb der Menues."""
+        return [
+            ("Neue Kombo", self._new_combo, ""),
+            ("Neue Variante…", self._new_variant,
+             "Interruption-Branch zur gewählten Kombo"),
+            ("Kombo durchspielen…", self._play_steps, ""),
+            ("Kombo im Spielfeld üben", self._practice_on_board, ""),
+            ("Kombo-Notation…", self._show_notation_help, ""),
+        ]
+
     def _new_combo(self) -> None:
         if not self.repo.exists():
             return

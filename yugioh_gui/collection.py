@@ -15,12 +15,12 @@ import html
 import os
 
 from PySide6.QtCore import QEvent, QTimer, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton,
-    QRadioButton, QSpinBox,
+    QMenu, QRadioButton, QSpinBox,
     QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget
 )
@@ -38,7 +38,7 @@ from .labels import (
 )
 from .repository import CardRepository
 from .theme import GROUP_HEADER_BG, GROUP_HEADER_FG, UNTRANSLATED_FG
-from .widgets import menu_button
+from .widgets import action_button, menu_button
 
 
 # ---------------------------------------------------------------------------
@@ -1150,10 +1150,12 @@ class CollectionView(QWidget):
             ("Überschuss / Tausch…", self.open_surplus,
              "Karten, von denen du mehr hast, als Decks und Wunschliste brauchen"),
         ])
-        self.remove_btn = QPushButton("Karte entfernen")
-        self.remove_btn.setToolTip("Markierte Karte mit allen Drucken aus der "
-                                   "Sammlung entfernen (Entf)")
-        self.remove_btn.clicked.connect(self._remove_selected)
+        # Eine Aktionsquelle fuer Knopf und Rechtsklick-Menue der Tabelle.
+        self.remove_action = QAction("Karte entfernen", self)
+        self.remove_action.setToolTip("Markierte Karte mit allen Drucken aus "
+                                      "der Sammlung entfernen (Entf)")
+        self.remove_action.triggered.connect(self._remove_selected)
+        self.remove_btn = action_button(self.remove_action)
         toolbar.addWidget(self.summary, stretch=1)
         toolbar.addWidget(self.reset_btn)
         toolbar.addWidget(self.lists_btn)
@@ -1274,7 +1276,58 @@ class CollectionView(QWidget):
         # je View wiederverwendet).
         self._detail_dialog: CardDetailDialog | None = None
         self.table.cellDoubleClicked.connect(self._open_detail)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._on_context_menu)
         self.refresh()
+
+    def context_menu_at(self, pos) -> QMenu | None:
+        """Rechtsklick an 'pos' (Viewport): Zeile waehlen, Menue bauen --
+        Details, Drucke, Wunschliste und dieselbe Entfernen-Aktion wie der
+        Knopf. None auf Kopfzeilen/Leerraum."""
+        row = self.table.rowAt(pos.y())
+        card_id = self._card_id_at(row)
+        if card_id is None:
+            return None
+        self.table.setCurrentCell(row, 0)
+        menu = QMenu(self.table)
+        menu.setToolTipsVisible(True)
+        details = menu.addAction("Details…")
+        details.triggered.connect(lambda: self._open_detail(row, 0))
+        prints = menu.addAction("Drucke bearbeiten…")
+        prints.setToolTip("Set, Sprache, Seltenheit, Edition, Zustand je Druck")
+        prints.triggered.connect(lambda: self.open_prints(card_id))
+        wished = card_id in self._wishes
+        wish = menu.addAction("Von der Wunschliste nehmen" if wished
+                              else "Auf die Wunschliste ☆")
+        wish.triggered.connect(lambda: self._toggle_wish(card_id, wished))
+        menu.addSeparator()
+        menu.addAction(self.remove_action)
+        return menu
+
+    def _on_context_menu(self, pos) -> None:
+        menu = self.context_menu_at(pos)
+        if menu is not None:
+            menu.exec(self.table.viewport().mapToGlobal(pos))
+            menu.deleteLater()
+
+    def palette_commands(self) -> list[tuple]:
+        """Befehle fuer die Befehlspalette (Strg+K) ausserhalb der Menues."""
+        return [
+            ("Sammlung importieren…", self._import, "CSV einlesen"),
+            ("Sammlung exportieren…", self._export, ".txt, .pdf, .md oder .csv"),
+            ("Sammlungsfilter zurücksetzen", self.reset_filters, ""),
+        ]
+
+    def _toggle_wish(self, card_id: int, wished: bool) -> None:
+        """Wunsch setzen oder entfernen -- wie der ☆-Knopf im Suche-Tab
+        (Ziel-Menge 1; anpassen in „Listen ▾ → Wunschliste…“)."""
+        if wished:
+            ydb.remove_from_wishlist(self.repo.db_path, card_id)
+            navigation.show_status("Von der Wunschliste genommen.")
+        else:
+            ydb.add_to_wishlist(self.repo.db_path, card_id, 1)
+            navigation.show_status("Auf die Wunschliste gesetzt (★).")
+        self._reload_selecting(card_id)
 
     def _hover_card_id(self, pos):
         """card_id, wenn 'pos' (Viewport-Koord.) auf dem Namenstext einer

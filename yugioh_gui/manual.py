@@ -283,6 +283,9 @@ im Suche-Tab folgen bei einer Texteingabe der Relevanz.
 - **Aktualisieren** — Liste neu laden.
 - **Karte entfernen** — nimmt die markierte Karte mit allen
   Drucken aus dem Bestand (einzelne Drucke entfernst du im Drucke-Dialog).
+- **Rechtsklick** auf eine Karte: **Details…**, **Drucke bearbeiten…**,
+  **Auf die Wunschliste ☆** bzw. **Von der Wunschliste nehmen** und
+  **Karte entfernen**.
 
 Identische Drucke einer Karte (gleiches Set, gleiche Seltenheit, Sprache,
 Edition und gleicher Zustand) werden **zusammengeführt** statt mehrfach
@@ -314,14 +317,22 @@ drei Zonen **Main / Extra / Side** mit **einer** Knopfleiste, rechts die
   Wunschliste (bestehende Wünsche werden nur erhöht). Wunschkarten tragen
   in den Zonen ein **★**.
 - **+ Karte hinzufügen** sucht eine Karte (Name oder Text) und legt sie ins
-  Deck — Main oder Extra ergibt sich aus der Kartenart. **+ Side…** legt die
-  gesuchte Karte ins Side Deck.
+  Deck — Main oder Extra ergibt sich aus der Kartenart. **+ Side…** (oder
+  **Strg+Klick** auf „+ Karte hinzufügen“) legt die gesuchte Karte ins Side
+  Deck.
 - Die übrigen Knöpfe wirken auf die **markierte Karte**, egal in welcher
   Zone (es ist immer nur eine Karte in einer Zone markiert):
   **−1 / +1** ändern die Kopienzahl, **Entfernen** (oder **Entf**) nimmt sie
   aus der Zone, **→ Side** schiebt eine Kopie ins Side Deck, bei einer
   Side-Karte heißt der Knopf **→ Deck** und schiebt sie zurück. Ohne
   markierte Karte sind die Knöpfe ausgegraut.
+- **Ziehen & Ablegen:** Zieh eine Karte mit der Maus aus Main oder Extra ins
+  Side Deck (oder zurück) — das verschiebt eine Kopie, mit gedrückter
+  **Umschalt**-Taste alle Kopien. Zurück geht eine Side-Karte nur in ihre
+  eigene Zone (Fusion/Synchro/Xyz/Link ins Extra, alles andere ins Main);
+  zwischen Main und Extra lässt sich nichts ziehen.
+- **Rechtsklick** auf eine Karte zeigt dieselben Aktionen wie die
+  Knopfleiste (+1, −1, → Side/→ Deck, Entfernen) und **Details…**.
 - Ein **leeres Side Deck** bleibt schmal, damit Main und Extra Platz haben.
 - Maus über dem Kartennamen zeigt das **Kartenbild**, **Doppelklick** öffnet
   die Kartendetails.
@@ -863,6 +874,7 @@ Dialog.
 |---|---|
 | **Strg+1 … Strg+7** | Tab wechseln (Suche, Sammlung, Deck, Spielfeld, Kombos, Regelwerk, Handbuch) |
 | **Strg+F** | ins Suchfeld des aktiven Tabs (Suche, Sammlung, Kombos, Regelwerk, Handbuch) |
+| **Strg+K** | Befehle suchen: jede Aktion aus Menüs und „▾“-Knöpfen, wichtige Knöpfe, Tab-Wechsel und Kartennamen in einem Suchfeld |
 | **F1** | Handbuch öffnen |
 | **Strg++ / Strg+−** | Schrift größer / kleiner |
 | **Strg+0** | Schrift zurück auf Normal |
@@ -870,6 +882,12 @@ Dialog.
 | **Strg+Z** | im Spielfeld die letzte Aktion rückgängig machen |
 | **← / →** | beim Durchspielen einer Kombo Schritt zurück / vor |
 | **Strg+← / Strg+→** | im Spielfeld: Kombo-Begleiter Schritt zurück / vor |
+
+**Strg+K** (auch **Ansicht → Befehle suchen…**) öffnet ein Suchfeld: Tippe
+ein paar Buchstaben („statistik“, „wunsch“, „ziehen“, einen Kartennamen),
+wähle mit ↑/↓ und bestätige mit **Enter**. Die App wechselt dabei in den
+passenden Tab — z. B. wirkt „Deck-Statistik…“ auf das im Deck-Tab gewählte
+Deck. Ausgegraute Menüpunkte erscheinen nicht.
 
 **Entf** wirkt nur, wenn die Liste oder Tabelle selbst den Fokus hat —
 während du in der Sammlung gerade eine Menge eintippst, löscht Entf nur

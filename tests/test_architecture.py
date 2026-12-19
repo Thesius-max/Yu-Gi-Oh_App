@@ -78,7 +78,7 @@ class GuiLayerTests(unittest.TestCase):
                      "repository", "notation", "carddetail", "_cardinst",
                      "_game", "_rules", "playtest_dialogs", "docview",
                      "navigation", "rulebook_text", "widgets", "icons",
-                     "dialogmemory"):
+                     "dialogmemory", "palette"):
             _, relative = _imports(GUI_PKG / f"{leaf}.py")
             self.assertEqual(relative & (self.VIEWS | {"mainwindow", "app"}), set(), leaf)
 

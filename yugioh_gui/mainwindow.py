@@ -21,7 +21,7 @@ import sys
 from PySide6.QtCore import QSettings, QSize, QThreadPool, QTimer, QUrl, Qt
 from PySide6.QtGui import QActionGroup, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QLabel, QMainWindow, QMessageBox,
+    QApplication, QDialog, QFileDialog, QLabel, QMainWindow, QMessageBox,
     QProgressDialog, QTabWidget
 )
 
@@ -34,6 +34,7 @@ from .deck import DeckView
 from .deck_dialogs import BanlistDialog
 from .dialogmemory import install_dialog_memory
 from .manual import HelpView, ManualDialog
+from .palette import CommandPalette, collect_commands, hide_in_palette, run_command
 from ._rules import MODES as R_MODES
 from .playtest import PlayTestView
 from .rulebook import RulebookView
@@ -819,6 +820,10 @@ class MainWindow(QMainWindow):
         self._normal_action.setShortcut(QKeySequence("Ctrl+0"))
         self._normal_action.triggered.connect(lambda: self.set_font_scale(1.0))
         menu.addSeparator()
+        palette_action = menu.addAction("Befehle suchen…\tStrg+K")
+        palette_action.setToolTip("Alle Aktionen und Karten über ein Suchfeld")
+        palette_action.triggered.connect(self.open_palette)
+        hide_in_palette(palette_action)
         help_action = menu.addAction("Handbuch")
         help_action.setShortcut(QKeySequence("F1"))      # auch auf macOS F1
         help_action.triggered.connect(self.show_manual)
@@ -854,6 +859,28 @@ class MainWindow(QMainWindow):
         find = QShortcut(QKeySequence(QKeySequence.StandardKey.Find), self)
         find.activated.connect(self.focus_search)
         self.shortcuts["Ctrl+F"] = find
+        palette = QShortcut(QKeySequence("Ctrl+K"), self)
+        palette.activated.connect(self.open_palette)
+        self.shortcuts["Ctrl+K"] = palette
+
+    def palette_cards(self, text: str) -> list[tuple[int, str]]:
+        """Kartentreffer fuer die Befehlspalette (deutscher Name zuerst)."""
+        if not self.repo.exists():
+            return []
+        return [(c["id"], c["name_de"] or c["name"])
+                for c in self.repo.query(text=text, limit=8)]
+
+    def open_palette(self) -> None:
+        """Strg+K: Befehlspalette; der gewaehlte Befehl laeuft nach dem
+        Schliessen (im zugehoerigen Tab)."""
+        dlg = CommandPalette(collect_commands(self.tabs, self.menuBar()), self,
+                             cards=self.palette_cards,
+                             open_card=self.open_card_detail)
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        chosen = dlg.chosen
+        dlg.deleteLater()
+        if accepted and chosen is not None:
+            run_command(self.tabs, chosen)
 
     def focus_search(self) -> None:
         """Strg+F: ins Suchfeld des aktiven Tabs (falls der Tab eines hat)."""

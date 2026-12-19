@@ -1324,3 +1324,65 @@ class DialogMemoryTests(QtTestCase):
         self.assertFalse(inst.persist)
         if old is None:                         # nicht doppelt filtern lassen
             QApplication.instance().removeEventFilter(inst)
+
+
+class PaletteUnitTests(QtTestCase):
+    """Befehlspalette: Menuetexte bereinigen, Rangfolge, Tastatur."""
+
+    def test_clean_and_rank(self):
+        from yugioh_gui.palette import Command, _clean, rank
+        self.assertEqual(_clean("Aufdecken- & Verbannen-Rechner…"),
+                         "Aufdecken- & Verbannen-Rechner…")
+        self.assertEqual(_clean("&Datei\tStrg+D"), "Datei")
+        self.assertEqual(_clean("Deck ▾"), "Deck")
+        noop = lambda: None
+        cmds = [Command("Einkaufsliste…", "Deck › Werkzeuge", noop),
+                Command("Wunschliste…", "Sammlung › Listen", noop),
+                Command("Fehlende Karten auf die Wunschliste", "Deck › Werkzeuge", noop),
+                Command("Karte X", "Karte", noop, kind="card")]
+        self.assertEqual([c.title for c in rank(cmds, "wunsch")],
+                         ["Wunschliste…", "Fehlende Karten auf die Wunschliste"])
+        # Alle Woerter muessen vorkommen (Kontext zaehlt mit); Treffer im
+        # Titel vor reinen Kontext-Treffern.
+        self.assertEqual([c.title for c in rank(cmds, "werkzeuge einkauf")],
+                         ["Einkaufsliste…"])
+        self.assertEqual([c.title for c in rank(cmds, "liste")],
+                         ["Einkaufsliste…", "Wunschliste…",
+                          "Fehlende Karten auf die Wunschliste"])
+        self.assertEqual(len(rank(cmds, "")), 3)       # Karten nur mit Suchtext
+        # Loeschen steht bei gleicher Guete hinten; Tabs zaehlen per Name.
+        risky = [Command("Deck löschen…", "Deck › Deck", noop),
+                 Command("Deck-Statistik…", "Deck › Werkzeuge", noop),
+                 Command("Gehe zu: Deck", "Tab", noop, kind="tab")]
+        self.assertEqual([c.title for c in rank(risky, "deck")],
+                         ["Deck-Statistik…", "Gehe zu: Deck", "Deck löschen…"])
+
+    def test_menu_commands_skip_disabled_and_hidden(self):
+        from PySide6.QtWidgets import QMenu
+        from yugioh_gui.palette import hide_in_palette, menu_commands
+        menu = self.track(QMenu())
+        menu.addAction("A")
+        menu.addAction("B").setEnabled(False)
+        hide_in_palette(menu.addAction("C"))
+        sub = menu.addMenu("Unter")
+        sub.addAction("D")
+        cmds = menu_commands(menu, "Ctx", 2)
+        self.assertEqual([(c.title, c.context, c.tab) for c in cmds],
+                         [("A", "Ctx", 2), ("D", "Ctx › Unter", 2)])
+
+    def test_arrow_keys_and_enter(self):
+        from yugioh_gui.palette import Command, CommandPalette
+        ran = []
+        cmds = [Command(t, "X", lambda t=t: ran.append(t)) for t in ("Eins", "Zwei")]
+        dlg = self.track(CommandPalette(cmds))
+        dlg.show()
+        QTest.keyClick(dlg.search, Qt.Key.Key_Down)
+        self.assertEqual(dlg.list.currentRow(), 1)
+        QTest.keyClick(dlg.search, Qt.Key.Key_Up)
+        self.assertEqual(dlg.list.currentRow(), 0)
+        dlg.search.setText("zwei")
+        self.assertEqual(dlg.titles(), ["Zwei"])
+        QTest.keyClick(dlg.search, Qt.Key.Key_Return)
+        self.assertEqual(dlg.chosen.title, "Zwei")
+        dlg.search.setText("nichts")
+        self.assertEqual(dlg.hint.text(), "Nichts gefunden.")

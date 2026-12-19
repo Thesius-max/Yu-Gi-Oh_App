@@ -286,6 +286,108 @@ class DeckViewTests(_ViewTestCase):
         self.assertIsNone(view.selected_zone())               # Karte ist weg
         self.assertFalse(view.remove_btn.isEnabled())
 
+    # -- Ziehen & Ablegen, Rechtsklick (U2) --------------------------------
+
+    def _drop(self, view, card_id, from_zone, to_zone, shift=False):
+        """Echtes QDropEvent auf die Zielliste (wie beim Loslassen)."""
+        from PySide6.QtCore import QMimeData, QPointF
+        from PySide6.QtGui import QDropEvent
+        from yugioh_gui.deck import DECK_CARD_MIME
+        mime = QMimeData()
+        mime.setData(DECK_CARD_MIME, f"{from_zone}:{card_id}".encode())
+        mods = (Qt.KeyboardModifier.ShiftModifier if shift
+                else Qt.KeyboardModifier.NoModifier)
+        target = view.panels[to_zone].list
+        event = QDropEvent(QPointF(5, 5), Qt.DropAction.MoveAction, mime,
+                           Qt.MouseButton.LeftButton, mods)
+        target.dropEvent(event)
+        return event.isAccepted()
+
+    def test_drop_target_rules(self):
+        from yugioh_gui.deck import drop_target_ok
+        self.assertTrue(drop_target_ok("main", "main", "side"))
+        self.assertTrue(drop_target_ok("extra", "extra", "side"))
+        self.assertTrue(drop_target_ok("extra", "side", "extra"))
+        self.assertFalse(drop_target_ok("extra", "side", "main"))
+        self.assertFalse(drop_target_ok("main", "main", "extra"))
+        self.assertFalse(drop_target_ok("main", "main", "main"))
+
+    def test_drag_and_drop_between_zones(self):
+        a = self.main_ids(1)[0]
+        e = self.extra_ids(1)[0]
+        deck = ydb.create_deck(self.db, "AAA Ziehen")
+        ydb.add_card_to_deck(self.db, deck, a, count=3)
+        ydb.add_card_to_deck(self.db, deck, e, count=1)
+        view = self._view(deck)
+        # Main -> Side: eine Kopie, Ziel ist danach gewaehlt.
+        self.assertTrue(self._drop(view, a, "main", "side"))
+        self.assertEqual(ydb.deck_counts(self.db, deck), {"main": 2, "extra": 1, "side": 1})
+        self.assertEqual(view.selected_zone(), "side")
+        self.assertEqual(view.panels["side"].selected_card_id(), a)
+        # Mit Umschalt alle restlichen Kopien.
+        self.assertTrue(self._drop(view, a, "main", "side", shift=True))
+        self.assertEqual(ydb.deck_counts(self.db, deck)["main"], 0)
+        # Extra-Monster darf nicht ins Main, Main-Karte nicht ins Extra.
+        self.assertFalse(self._drop(view, e, "extra", "main"))
+        self.assertFalse(self._drop(view, a, "side", "extra"))
+        self.assertEqual(ydb.deck_counts(self.db, deck), {"main": 0, "extra": 1, "side": 3})
+        # Side -> natuerliche Zone geht.
+        self.assertTrue(self._drop(view, a, "side", "main"))
+        self.assertEqual(ydb.deck_counts(self.db, deck)["main"], 1)
+        # Kopf-/Fremddaten werden ignoriert.
+        from PySide6.QtCore import QMimeData
+        bad = QMimeData()
+        bad.setText("hallo")
+        self.assertIsNone(view.panels["main"].list.parse(bad))
+        # Drag-Daten der gewaehlten Karte.
+        self.select(view.panels["main"].list, a)
+        payload = view.panels["main"].list.drag_payload()
+        self.assertEqual(view.panels["main"].list.parse(payload), ("main", a))
+
+    def test_zone_context_menu_uses_bar_actions(self):
+        a = self.main_ids(1)[0]
+        deck = ydb.create_deck(self.db, "AAA Menü")
+        ydb.add_card_to_deck(self.db, deck, a, count=2)
+        view = self._view(deck)
+        view.resize(1000, 700)
+        view.show()
+        QApplication.processEvents()
+        panel = view.panels["main"]
+        row = next(i for i in range(panel.list.count())
+                   if panel.list.item(i).data(UR) == a)
+        pos = panel.list.visualItemRect(panel.list.item(row)).center()
+        menu = self.track(panel.context_menu_at(pos))
+        self.assertEqual(view.selected_zone(), "main")
+        texts = [act.text() for act in menu.actions() if act.text()]
+        self.assertEqual(texts, ["+1", "\u22121", "\u2192 Side", "Entfernen", "Details…"])
+        # Dieselben QAction-Objekte wie die Knopfleiste.
+        self.assertIs(menu.actions()[0], view.card_actions["plus"])
+        menu.actions()[2].trigger()                              # → Side
+        self.assertEqual(ydb.deck_counts(self.db, deck), {"main": 1, "extra": 0, "side": 1})
+        # Leerraum/Kopfzeile: kein Menue.
+        header = next(i for i in range(panel.list.count())
+                      if panel.list.item(i).data(UR) is None)
+        hpos = panel.list.visualItemRect(panel.list.item(header)).center()
+        self.assertIsNone(panel.context_menu_at(hpos))
+
+    def test_ctrl_click_adds_to_side(self):
+        from unittest import mock
+        a = self.main_ids(1)[0]
+        deck = ydb.create_deck(self.db, "AAA Strg")
+        view = self._view(deck)
+
+        def pick(dlg):
+            dlg.search_box.setText(self.display_name(a))
+            self.select(dlg.list, a)
+            return QDialog.DialogCode.Accepted
+        self.ui.dialogs["CardSearchDialog"] = pick
+        with mock.patch.object(QApplication, "keyboardModifiers",
+                               staticmethod(lambda: Qt.KeyboardModifier.ControlModifier)):
+            view.add_btn.click()
+        self.assertEqual(ydb.deck_counts(self.db, deck), {"main": 0, "extra": 0, "side": 1})
+        view.add_btn.click()
+        self.assertEqual(ydb.deck_counts(self.db, deck)["main"], 1)
+
     def test_add_button_sorts_into_main_or_extra(self):
         e = self.extra_ids(1)[0]
         deck = ydb.create_deck(self.db, "AAA Auto")
@@ -883,6 +985,43 @@ class CollectionViewTests(_ViewTestCase):
     def _row_of(self, view, card_id):
         return next(r for r in range(view.table.rowCount())
                     if view._card_id_at(r) == card_id)
+
+    def test_context_menu_actions(self):
+        card = self.main_ids(1)[0]
+        ydb.add_to_collection(self.db, card, 2)
+        view = self.track(CollectionView(self.repo))
+        view.resize(1200, 700)
+        view.show()
+        QApplication.processEvents()
+        row = self._row_of(view, card)
+        pos = view.table.visualItemRect(view.table.item(row, 0)).center()
+        menu = self.track(view.context_menu_at(pos))
+        self.assertEqual(view.table.currentRow(), row)
+        texts = [a.text() for a in menu.actions() if a.text()]
+        self.assertEqual(texts, ["Details…", "Drucke bearbeiten…",
+                                 "Auf die Wunschliste ☆", "Karte entfernen"])
+        self.assertIs(menu.actions()[-1], view.remove_action)
+        menu.actions()[2].trigger()
+        self.assertEqual(ydb.wishlist_quantity(self.db, card), 1)
+        row = self._row_of(view, card)
+        pos = view.table.visualItemRect(view.table.item(row, 0)).center()
+        menu = self.track(view.context_menu_at(pos))
+        wish = next(a for a in menu.actions() if "Wunschliste" in a.text())
+        self.assertEqual(wish.text(), "Von der Wunschliste nehmen")
+        wish.trigger()
+        self.assertEqual(ydb.wishlist_quantity(self.db, card), 0)
+        # Entfernen ueber das Menue = dieselbe Aktion wie der Knopf (mit Rueckfrage).
+        row = self._row_of(view, card)
+        pos = view.table.visualItemRect(view.table.item(row, 0)).center()
+        self.track(view.context_menu_at(pos)).actions()[-1].trigger()
+        self.assertIn("Karte entfernen", self.ui.titles("question"))
+        self.assertEqual(self.scalar(
+            "SELECT COUNT(*) FROM collection WHERE card_id = ?", (card,)), 0)
+        # Kopfzeile: kein Menue.
+        header = next(r for r in range(view.table.rowCount())
+                      if view._card_id_at(r) is None)
+        hpos = view.table.visualItemRect(view.table.item(header, 0)).center()
+        self.assertIsNone(view.context_menu_at(hpos))
 
     def test_compact_table_layout(self):
         view = self.track(CollectionView(self.repo))

@@ -532,6 +532,19 @@ class PlayTestView(QWidget):
         self._clear_practice()
         self.reset()
 
+    def palette_commands(self) -> list[tuple]:
+        """Befehle fuer die Befehlspalette (Strg+K) ausserhalb der Menues."""
+        return [
+            ("Neue Starthand", self._reset_clicked, ""),
+            ("Karte ziehen", self.draw, ""),
+            ("Deck mischen", self.shuffle, ""),
+            ("Deck durchsuchen…", self._search_deck, ""),
+            ("Deck-Top ansehen…", self._peek_top, ""),
+            ("Aufzeichnung starten/speichern", self._toggle_recording,
+             "Kombo-Recorder"),
+            ("Spielzug rückgängig", self.undo, "Strg+Z im Spielfeld"),
+        ]
+
     def _reset_clicked(self) -> None:
         """Button-Variante von reset(): warnt, wenn eine Aufzeichnung läuft."""
         if self._confirm_discard_recording():

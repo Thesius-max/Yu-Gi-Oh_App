@@ -389,6 +389,10 @@ class SearchView(QSplitter):
             f["st_kinds"] = self._checked(self.trap_chips)
         return f
 
+    def palette_commands(self) -> list[tuple]:
+        """Befehle fuer die Befehlspalette (Strg+K) ausserhalb der Menues."""
+        return [("Suchfilter zurücksetzen", self.reset_filters, "")]
+
     def reset_filters(self) -> None:
         """Alle Filter (ausser dem Suchtext) auf 'egal' -- eine Suche."""
         self._loading = True

@@ -15,20 +15,22 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QMimeData, QTimer, Qt
+from PySide6.QtGui import QAction, QDrag, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFileDialog, QFrame, QGroupBox, QHBoxLayout,
-    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTabWidget,
-    QVBoxLayout, QWidget
+    QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame,
+    QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QSplitter, QTabWidget, QVBoxLayout, QWidget
 )
 
 import yugioh_db as ydb
 
 from . import navigation
 from .carddetail import CardDetailDialog, CardSearchDialog
-from .widgets import EmptyHintList, menu_button, section_label, with_help
+from .widgets import (
+    EmptyHintList, action_button, menu_button, section_label, with_help,
+)
 from .deck_dialogs import (
     ComboFromDeckDialog, DeckCorpusDiffDialog, DeckStatsDialog,
     DrawCalcDialog, ReferenceDeckDialog, ShoppingListDialog, SidePlanDialog,
@@ -75,6 +77,89 @@ def _looks_like_ydk(text: str) -> bool:
                for ln in text.splitlines())
 
 
+# Ziehen & Ablegen zwischen den Zonen: MIME-Typ mit "zone:card_id".
+DECK_CARD_MIME = "application/x-ygo-deck-card"
+
+
+def drop_target_ok(natural: str, from_zone: str, to_zone: str) -> bool:
+    """Darf eine Karte mit natuerlicher Zone 'natural' von 'from_zone' nach
+    'to_zone' gezogen werden? Main/Extra <-> Side, nie Main <-> Extra (die
+    Kartenart bestimmt die Zone, wie bei deck_zone_for)."""
+    if from_zone == to_zone:
+        return False
+    if to_zone == "side":
+        return True
+    return from_zone == "side" and to_zone == natural
+
+
+class ZoneList(EmptyHintList):
+    """Kartenliste einer Zone mit Ziehen & Ablegen: eine Karte in eine
+    andere Zone ziehen verschiebt eine Kopie (mit Umschalt alle Kopien).
+    Die Pruefung der Zielzone macht DeckView.can_drop, das Verschieben
+    DeckView.drop_card (Datenschicht, wie „→ Side“)."""
+
+    def __init__(self, zone: str, owner: "DeckView", hint: str):
+        super().__init__(hint)
+        self.zone = zone
+        self.owner = owner
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+    def drag_payload(self) -> QMimeData | None:
+        item = self.currentItem()
+        cid = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if cid is None:
+            return None
+        mime = QMimeData()
+        mime.setData(DECK_CARD_MIME, f"{self.zone}:{cid}".encode())
+        return mime
+
+    def startDrag(self, _actions) -> None:
+        mime = self.drag_payload()
+        if mime is None:
+            return
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(Qt.DropAction.MoveAction)
+
+    @staticmethod
+    def parse(mime) -> tuple[str, int] | None:
+        if mime is None or not mime.hasFormat(DECK_CARD_MIME):
+            return None
+        try:
+            zone, cid = bytes(mime.data(DECK_CARD_MIME)).decode().split(":")
+            return zone, int(cid)
+        except ValueError:
+            return None
+
+    def _accepts(self, event) -> bool:
+        payload = self.parse(event.mimeData())
+        return payload is not None and self.owner.can_drop(
+            payload[1], payload[0], self.zone)
+
+    def dragEnterEvent(self, event) -> None:
+        if self._accepts(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:
+        payload = self.parse(event.mimeData())
+        if payload is None or not self._accepts(event):
+            event.ignore()
+            return
+        all_copies = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        event.setDropAction(Qt.DropAction.MoveAction)
+        event.accept()
+        self.owner.drop_card(payload[1], payload[0], self.zone, all_copies)
+
+
 class ZonePanel(QGroupBox):
     """Eine Deck-Zone: Liste der Karten. Die Knoepfe fuer die gewaehlte
     Karte liegen einmal unter allen Zonen (DeckView)."""
@@ -88,7 +173,8 @@ class ZonePanel(QGroupBox):
         self._bans: dict[int, str] = {}
 
         v = QVBoxLayout(self)
-        self.list = EmptyHintList(_ZONE_HINTS[zone])
+        self.list = ZoneList(zone, owner, _ZONE_HINTS[zone])
+        self.list.customContextMenuRequested.connect(self._on_context_menu)
         v.addWidget(self.list)
         # Schwebende Kartenbild-Vorschau beim Ueberfahren einer Karte.
         self._hover = HoverCardPreview(self.list, self._hover_card_id)
@@ -107,6 +193,21 @@ class ZonePanel(QGroupBox):
     def selected_card_id(self):
         item = self.list.currentItem()
         return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def context_menu_at(self, pos) -> QMenu | None:
+        """Rechtsklick an 'pos' (Viewport): Karte waehlen und das Menue mit
+        den Aktionen der Knopfleiste bauen; None auf Kopfzeilen/Leerraum."""
+        item = self.list.itemAt(pos)
+        if item is None or item.data(Qt.ItemDataRole.UserRole) is None:
+            return None
+        self.list.setCurrentItem(item)
+        return self.owner.card_context_menu(self.list)
+
+    def _on_context_menu(self, pos) -> None:
+        menu = self.context_menu_at(pos)
+        if menu is not None:
+            menu.exec(self.list.viewport().mapToGlobal(pos))
+            menu.deleteLater()
 
     def _hover_card_id(self, pos):
         """card_id, wenn 'pos' (Viewport-Koord.) auf dem Namenstext einer
@@ -282,8 +383,10 @@ class DeckView(QWidget):
         bar = QHBoxLayout()
         add_btn = QPushButton("+ Karte hinzufügen")
         add_btn.setToolTip("Karte suchen und ins Deck legen — Main oder Extra "
-                           "Deck ergibt sich aus der Kartenart")
-        add_btn.clicked.connect(lambda: self.add_card_dialog(None))
+                           "Deck ergibt sich aus der Kartenart. Mit Strg+Klick "
+                           "ins Side Deck.")
+        add_btn.clicked.connect(self._add_clicked)
+        self.add_btn = add_btn
         side_btn = QPushButton("+ Side…")
         side_btn.setToolTip("Karte suchen und ins Side Deck legen")
         side_btn.clicked.connect(lambda: self.add_card_dialog("side"))
@@ -295,17 +398,23 @@ class DeckView(QWidget):
         bar.addSpacing(4)
         bar.addWidget(sep)
         bar.addSpacing(4)
-        self.minus_btn = QPushButton("\u22121")
-        self.minus_btn.setToolTip("Eine Kopie weniger")
-        self.minus_btn.clicked.connect(lambda: self._on_card_action("minus"))
-        self.plus_btn = QPushButton("+1")
-        self.plus_btn.setToolTip("Eine Kopie mehr (höchstens 3 je Karte)")
-        self.plus_btn.clicked.connect(lambda: self._on_card_action("plus"))
-        self.remove_btn = QPushButton("Entfernen")
-        self.remove_btn.setToolTip("Karte aus dieser Zone entfernen (Entf)")
-        self.remove_btn.clicked.connect(lambda: self._on_card_action("remove"))
-        self.move_btn = QPushButton("\u2192 Side")
-        self.move_btn.clicked.connect(lambda: self._on_card_action("move"))
+        # Eine Aktionsquelle fuer Knopfleiste UND Rechtsklick-Menue der
+        # Zonen: die Knoepfe spiegeln diese QActions (action_button).
+        self.card_actions: dict[str, QAction] = {}
+        for key, text, tip in (
+            ("minus", "\u22121", "Eine Kopie weniger"),
+            ("plus", "+1", "Eine Kopie mehr (höchstens 3 je Karte)"),
+            ("remove", "Entfernen", "Karte aus dieser Zone entfernen (Entf)"),
+            ("move", "\u2192 Side", "Eine Kopie ins Side Deck verschieben"),
+        ):
+            act = QAction(text, self)
+            act.setToolTip(tip)
+            act.triggered.connect(lambda _=False, k=key: self._on_card_action(k))
+            self.card_actions[key] = act
+        self.minus_btn = action_button(self.card_actions["minus"])
+        self.plus_btn = action_button(self.card_actions["plus"])
+        self.remove_btn = action_button(self.card_actions["remove"])
+        self.move_btn = action_button(self.card_actions["move"])
         for b in (self.minus_btn, self.plus_btn, self.remove_btn, self.move_btn):
             bar.addWidget(b)
         bar.addStretch()
@@ -1477,15 +1586,92 @@ class DeckView(QWidget):
         self._update_card_buttons()
 
     def _update_card_buttons(self) -> None:
+        """Aktionen (und damit Knoepfe + Rechtsklick-Menue) an die aktive
+        Zone anpassen."""
         zone = self._active_zone
-        for b in (self.minus_btn, self.plus_btn, self.remove_btn, self.move_btn):
-            b.setEnabled(zone is not None)
+        for act in self.card_actions.values():
+            act.setEnabled(zone is not None)
+        move = self.card_actions["move"]
         if zone == "side":
-            self.move_btn.setText("\u2192 Deck")
-            self.move_btn.setToolTip("Zurück ins Main bzw. Extra Deck")
+            move.setText("\u2192 Deck")
+            move.setToolTip("Zurück ins Main bzw. Extra Deck")
         else:
-            self.move_btn.setText("\u2192 Side")
-            self.move_btn.setToolTip("Eine Kopie ins Side Deck verschieben")
+            move.setText("\u2192 Side")
+            move.setToolTip("Eine Kopie ins Side Deck verschieben")
+
+    def card_context_menu(self, parent) -> QMenu:
+        """Rechtsklick-Menue einer Zonen-Karte: dieselben Aktionen wie die
+        Knopfleiste, dazu die Kartendetails."""
+        menu = QMenu(parent)
+        menu.setToolTipsVisible(True)
+        for key in ("plus", "minus", "move", "remove"):
+            menu.addAction(self.card_actions[key])
+        menu.addSeparator()
+        zone = self._active_zone
+        cid = self.panels[zone].selected_card_id() if zone else None
+        details = menu.addAction("Details…")
+        details.triggered.connect(lambda: self.open_card_detail(cid))
+        return menu
+
+    # -- Ziehen & Ablegen ---------------------------------------------------
+
+    def _natural_zone(self, card_id: int) -> str | None:
+        card = self.repo.get_card(card_id)
+        return None if card is None else ydb.deck_zone_for(card["frame_type"], card["type"])
+
+    def can_drop(self, card_id: int, from_zone: str, to_zone: str) -> bool:
+        if self.deck_id is None:
+            return False
+        natural = self._natural_zone(card_id)
+        return natural is not None and drop_target_ok(natural, from_zone, to_zone)
+
+    def drop_card(self, card_id: int, from_zone: str, to_zone: str,
+                  all_copies: bool = False) -> int:
+        """Gezogene Karte verschieben: eine Kopie, mit all_copies alle aus
+        der Quellzone. Rueckgabe: verschobene Kopien."""
+        if not self.can_drop(card_id, from_zone, to_zone):
+            return 0
+        count = 1
+        if all_copies:
+            count = next((r["quantity"] for r in ydb.deck_cards(
+                self.repo.db_path, self.deck_id, from_zone)
+                if r["card_id"] == card_id), 1)
+        moved, msg = ydb.move_deck_card(
+            self.repo.db_path, self.deck_id, card_id, from_zone, to_zone, count)
+        self.refresh()
+        if moved:
+            self._select_in_zone(to_zone, card_id)
+            card = self.repo.get_card(card_id)
+            name = (card["name_de"] or card["name"]) if card else str(card_id)
+            navigation.show_status(
+                f"{moved}× {name} → {ZONE_LABELS[to_zone]}")
+        elif msg:
+            navigation.show_status(msg)
+        return moved
+
+    def _select_in_zone(self, zone: str, card_id: int) -> None:
+        lst = self.panels[zone].list
+        for i in range(lst.count()):
+            if lst.item(i).data(Qt.ItemDataRole.UserRole) == card_id:
+                lst.setCurrentRow(i)
+                return
+
+    def palette_commands(self) -> list[tuple]:
+        """Befehle fuer die Befehlspalette (Strg+K) ausserhalb der Menues."""
+        return [
+            ("Neues Deck", self._new_deck, "Leeres Deck anlegen"),
+            ("Karte hinzufügen…", lambda: self.add_card_dialog(None),
+             "Karte suchen und ins Main/Extra Deck legen"),
+            ("Karte ins Side Deck…", lambda: self.add_card_dialog("side"), ""),
+            ("Kombo-Linien exportieren…", self._export_combos,
+             "Linien des Decks als .txt oder .pdf"),
+        ]
+
+    def _add_clicked(self) -> None:
+        """„+ Karte hinzufügen“: mit Strg ins Side Deck."""
+        ctrl = bool(QApplication.keyboardModifiers()
+                    & Qt.KeyboardModifier.ControlModifier)
+        self.add_card_dialog("side" if ctrl else None)
 
     def _on_card_action(self, action: str) -> None:
         zone = self._active_zone
