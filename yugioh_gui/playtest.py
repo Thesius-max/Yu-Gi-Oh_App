@@ -49,8 +49,8 @@ from .playtest_dialogs import (
 )
 from .repository import CardRepository
 from .tasks import ImageLoader, ImageSignals
-from .theme import _BG, _GOLD, _TEXT
-from .widgets import StepList, menu_button, section_label, set_section_text
+from .theme import SPACE_HAIR, SPACE_XS, _BG, _GOLD, _TEXT
+from .widgets import StepList, menu_button, primary, section_label, set_section_text
 
 # ---------------------------------------------------------------------------
 # Spielfeld — eigener Tab
@@ -117,7 +117,7 @@ class _Zone(QFrame):
         self.setFixedSize(w, h)
         self.setProperty("hint", False)
         self._lay = QVBoxLayout(self)
-        self._lay.setContentsMargins(2, 2, 2, 2)
+        self._lay.setContentsMargins(SPACE_HAIR, SPACE_HAIR, SPACE_HAIR, SPACE_HAIR)
         self._lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
     def set_content(self, widget) -> None:
@@ -279,7 +279,7 @@ class PlayTestView(QWidget):
         self.next_phase_btn.clicked.connect(self.next_phase)
         turn_bar.addWidget(self.next_phase_btn)
         self.end_turn_btn = QPushButton("Zug beenden")
-        self.end_turn_btn.setObjectName("primary")
+        primary(self.end_turn_btn)
         self.end_turn_btn.clicked.connect(self.end_turn)
         turn_bar.addWidget(self.end_turn_btn)
         turn_bar.addStretch()
@@ -309,7 +309,7 @@ class PlayTestView(QWidget):
         left = QVBoxLayout()
         self._zones: dict[str, _Zone] = {}
         grid = QGridLayout()
-        grid.setSpacing(4)
+        grid.setSpacing(SPACE_XS)
 
         self._zone_px = _ZONE_W                 # aktuelle Zellgroesse (eigene Seite)
         self._grid = grid
@@ -2156,7 +2156,7 @@ class PlayTestView(QWidget):
         host.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         v = QVBoxLayout(host)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(1)
+        v.setSpacing(SPACE_HAIR)
         v.setAlignment(Qt.AlignmentFlag.AlignCenter)
         img = QLabel()
         img.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)

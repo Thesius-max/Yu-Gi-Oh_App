@@ -114,6 +114,33 @@ class GuiLayerTests(unittest.TestCase):
         # Gegenprobe: das Muster trifft die Tokens im Theme.
         self.assertTrue(self.HEX_COLOR.search((GUI_PKG / "theme.py").read_text(encoding="utf-8")))
 
+    SPACING_CALLS = {"setSpacing", "addSpacing", "setContentsMargins",
+                     "setHorizontalSpacing", "setVerticalSpacing"}
+
+    def test_layout_spacing_uses_theme_raster(self):
+        """Abstaende nur als Theme-Konstanten (SPACE_*) oder 0 -- kein
+        Zahlen-Wildwuchs (UI-Punkt 8, Abstandsraster)."""
+        for path in GUI_PKG.glob("*.py"):
+            if path.name == "theme.py":
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr in self.SPACING_CALLS):
+                    for arg in node.args:
+                        if isinstance(arg, ast.Constant):
+                            self.assertEqual(
+                                arg.value, 0,
+                                f"{path.name}:{node.lineno} {node.func.attr}({arg.value})"
+                                " -- SPACE_* aus theme nehmen")
+
+    def test_primary_buttons_only_via_helper(self):
+        """Goldene Hauptaktion nur ueber widgets.primary (eine je Bereich)."""
+        for path in GUI_PKG.glob("*.py"):
+            if path.name == "widgets.py":
+                continue
+            self.assertNotIn('setObjectName("primary")',
+                             path.read_text(encoding="utf-8"), path.name)
+
     def test_repository_is_the_sql_boundary(self):
         # Gegenprobe: die Regel greift ueberhaupt (repository hat SQL).
         source = (GUI_PKG / "repository.py").read_text(encoding="utf-8")

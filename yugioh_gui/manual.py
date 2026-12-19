@@ -457,7 +457,16 @@ Zielkarten kreuzt du in der Liste an — ihre Kopien werden addiert.
 
 ## Kombo-Hilfe (rechte Box)
 
-Sechs Reiter:
+Ganz oben steht immer der **Kennzahlen-Kopf**: Kartenzahl im Main Deck,
+**≥1 Starter** bei 5 und 6 Karten Starthand, **Banliste** (nur wenn eine
+geladen ist) und **Bestand**. Was nicht passt, ist mit ⚠ hervorgehoben
+(z. B. „⚠ fehlt 3“ oder „⚠ Banliste 1“); der Tooltip erklärt die Zahlen in
+Alltagssprache, das „?“ springt in „Zahlen verstehen“.
+
+Darunter drei Reiter: **Spielen** (Kombos, Fahrplan, Starthand),
+**Verbessern** (Hebel, Vorschläge) und **Notizen**. In „Spielen“ und
+„Verbessern“ schaltest du die Unterseite mit den Knöpfen unter dem Reiter um.
+Die Unterseiten im Einzelnen:
 
 - **Kombos** — Kombos nach Abdeckung im Deck, mit Bausteinen und Schritten.
   **Fehlende Bausteine ins Deck** ergänzt fehlende Karten; **Neue Kombo aus
@@ -498,8 +507,9 @@ Sechs Reiter:
   im Text-/Markdown-Export des Decks; im Spielfeld spielst du mit
   **Üben ▾ → Side-Plan** das gesidete Deck.
 
-**Kombo-Linien exportieren…** schreibt die Linien des Decks als `.txt` oder
-`.pdf` — z. B. um sie einem erfahrenen Spieler zum Drüberschauen zu geben.
+**Deck ▾ → Kombo-Linien exportieren…** schreibt die Linien des Decks als
+`.txt` oder `.pdf` — z. B. um sie einem erfahrenen Spieler zum Drüberschauen
+zu geben.
 """),
 
     ("Spielfeld-Tab", """\
@@ -916,7 +926,8 @@ Werte schwanken deshalb beim Neuziehen um wenige Zehntelprozent.
 
 ## Starter, Handtrap, Brick
 
-Im Reiter **Fahrplan** (Deck-Tab) oben:
+Im Kennzahlen-Kopf der Kombo-Hilfe (kurz) und unter **Spielen → Fahrplan**
+(Deck-Tab, ausführlich):
 
 - **≥1 Starter** — Anteil der Starthände mit mindestens einer Karte, die du
   in einer Kombo als **Starter** eingestuft hast. Hand 5 = du beginnst,
@@ -939,7 +950,7 @@ Linien mit denselben Startern haben denselben Wert.
 
 ## Starthand-Simulator
 
-Im Reiter **Starthand** kreuzt du Karten an:
+Unter **Spielen → Starthand** kreuzt du Karten an:
 
 - **alle zusammen** — Anteil der Starthände, in denen von **jeder**
   angekreuzten Karte mindestens eine Kopie liegt (z. B. „Starter + Extender“).
@@ -956,7 +967,7 @@ Hand öffnet. Die Zeile „exakt gerechnet“ ist die Kontrolle ohne Zufall.
 
 ## Hebel: eine Kopie mehr oder weniger
 
-Der Reiter **Hebel** rechnet für jede Main-Deck-Karte durch, wie sich der
+**Verbessern → Hebel** rechnet für jede Main-Deck-Karte durch, wie sich der
 Starter- oder Handtrap-Wert ändert, wenn du **eine Kopie mehr** (+1) oder
 **weniger** (−1) spielst. „Starter 80,1 % → 83,4 %“ heißt: Mit der dritten
 Kopie hättest du in etwa 3 von 100 Starthänden mehr einen Starter. Auch

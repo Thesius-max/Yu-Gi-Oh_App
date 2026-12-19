@@ -32,7 +32,7 @@ from .labels import (
 from .repository import CardRepository
 from .rulebook_text import section_title
 from .theme import WORDING_COLORS
-from .widgets import section_label
+from .widgets import primary, section_label
 
 
 # ---------------------------------------------------------------------------
@@ -568,7 +568,7 @@ class DetailPanel(_CardHelpMixin, CardImageView, QWidget):
         self.set_cb, self.lang_cb = self.picker.set_cb, self.picker.lang_cb
         self.qty = QSpinBox()
         self.qty.setRange(1, 99)
-        self.add_btn = QPushButton("Hinzufügen")
+        self.add_btn = primary(QPushButton("Hinzufügen"))
         self.add_btn.clicked.connect(self._add_to_collection)
         coll_layout.addWidget(self.picker, stretch=1)
         coll_layout.addWidget(self.qty)

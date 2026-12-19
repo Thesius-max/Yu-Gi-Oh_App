@@ -40,9 +40,12 @@ from .labels import (
     TRAP_KIND_DE, ZONE_LABELS, import_report_lines, monster_stats_text, often,
     pct, small_world_match_text,
 )
+from .images import attach_table_preview
 from .repository import CardRepository
+from .theme import SPACE_XS
 from .widgets import (
-    BarChart, EmptyHintList, section_label, set_section_text, with_help,
+    BarChart, EmptyHintList, header_item, note_item, section_label,
+    set_section_text, with_help,
 )
 
 
@@ -67,10 +70,7 @@ class ComboFromDeckDialog(QDialog):
             rows = ydb.deck_cards(repo.db_path, deck_id, zone)
             if not rows:
                 continue
-            header = QListWidgetItem(f"— {ZONE_LABELS[zone]} —")
-            header.setFlags(Qt.ItemFlag.NoItemFlags)
-            font = header.font(); font.setBold(True); header.setFont(font)
-            self.list.addItem(header)
+            self.list.addItem(header_item(f"— {ZONE_LABELS[zone]} —"))
             for r in rows:
                 item = QListWidgetItem(r["name"])
                 item.setData(Qt.ItemDataRole.UserRole, r["card_id"])
@@ -204,12 +204,9 @@ class ReferenceDeckDialog(QDialog):
             item.setData(Qt.ItemDataRole.UserRole, d["deck_id"])
             self.listing.addItem(item)
         if self.listing.count() == 0:
-            item = QListWidgetItem(
+            self.listing.addItem(note_item(
                 "Noch keine Referenz-Decks — .ydk-Listen von Turnier-Seiten "
-                "importieren."
-            )
-            item.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.listing.addItem(item)
+                "importieren."))
 
     def _import(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -414,6 +411,7 @@ class ShoppingListDialog(QDialog):
         top.addWidget(self.deck_cb)
         lay.addLayout(top)
         self.table = QTableWidget(0, len(self.COLUMNS))
+        self._hover = attach_table_preview(self.table, 0)
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -652,6 +650,7 @@ class SidePlanDialog(QDialog):
             spin.setValue(min(chosen.get(r["card_id"], 0), int(r["quantity"])))
             spin.valueChanged.connect(self._update)
             table.setCellWidget(i, 1, spin)
+        table._hover = attach_table_preview(table, 0)
         return table
 
     @staticmethod
@@ -1129,7 +1128,7 @@ class DeckStatsDialog(QDialog):
         self._heads: dict[str, tuple[QLabel, str]] = {}
         body = QWidget()
         grid = QGridLayout(body)
-        grid.setContentsMargins(0, 0, 4, 0)
+        grid.setContentsMargins(0, 0, SPACE_XS, 0)
         layout = (("categories", "Kartenarten"), ("levels", "Stufen (Monster)"),
                   ("attributes", "Eigenschaften"), ("races", "Typen"),
                   ("spell_kinds", "Zauber"), ("trap_kinds", "Fallen"),

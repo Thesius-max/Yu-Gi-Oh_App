@@ -1386,3 +1386,50 @@ class PaletteUnitTests(QtTestCase):
         self.assertEqual(dlg.chosen.title, "Zwei")
         dlg.search.setText("nichts")
         self.assertEqual(dlg.hint.text(), "Nichts gefunden.")
+
+
+class ThemeContrastTests(QtTestCase):
+    """UI-Punkt 8: Text-Tokens erreichen WCAG AA auf ihren Flaechen."""
+
+    def test_contrast_rules_hold(self):
+        from yugioh_gui import theme
+        self.assertAlmostEqual(theme.contrast_ratio("#000000", "#ffffff"), 21.0, places=3)
+        self.assertAlmostEqual(theme.contrast_ratio("#777777", "#777777"), 1.0)
+        failures = []
+        for fg, backgrounds, minimum in theme.CONTRAST_RULES:
+            for bg in backgrounds:
+                ratio = theme.contrast_ratio(theme.token(fg), theme.token(bg))
+                if ratio < minimum:
+                    failures.append(f"{fg} auf {bg}: {ratio:.2f} < {minimum}")
+        self.assertEqual(failures, [])
+
+    def test_list_headers_are_readable(self):
+        from yugioh_gui import theme
+        from yugioh_gui.widgets import header_item, note_item
+        head = header_item("— Monster —")
+        self.assertEqual(head.flags(), Qt.ItemFlag.NoItemFlags)
+        self.assertTrue(head.font().bold())
+        self.assertEqual(head.foreground().color(), theme.LIST_HEADER_FG)
+        self.assertEqual(note_item("x").foreground().color(), theme.LIST_NOTE_FG)
+
+    def test_spacing_raster(self):
+        from yugioh_gui import theme
+        self.assertEqual((theme.SPACE_XS, theme.SPACE_S, theme.SPACE_M, theme.SPACE_L),
+                         (4, 8, 12, 16))
+
+    def test_table_hover_resolver(self):
+        from PySide6.QtWidgets import QTableWidget, QTableWidgetItem
+        from yugioh_gui.images import table_card_resolver
+        table = self.track(QTableWidget(1, 2))
+        item = QTableWidgetItem("Karte")
+        item.setData(Qt.ItemDataRole.UserRole, 42)
+        table.setItem(0, 0, item)
+        table.setItem(0, 1, QTableWidgetItem("3"))
+        table.resize(300, 120)
+        table.show()
+        resolve = table_card_resolver(table, 0)
+        rect = table.visualItemRect(item)
+        self.assertEqual(resolve(rect.topLeft() + QPoint(6, 4)), 42)
+        other = table.visualItemRect(table.item(0, 1)).center()
+        self.assertIsNone(resolve(other))                       # andere Spalte
+        self.assertIsNone(resolve(QPoint(5, rect.bottom() + 40)))  # Leerraum

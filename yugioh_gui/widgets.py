@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 
 from . import navigation
 
-from .theme import _GOLD, _HOVER, _TEXT, _TEXT_DIM
+from .theme import LIST_HEADER_FG, LIST_NOTE_FG, _GOLD, _HOVER, _TEXT, _TEXT_DIM
 
 
 def section_label(title: str, note: str = "") -> QLabel:
@@ -90,6 +90,34 @@ class EmptyHintList(QListWidget):
             self._hint,
         )
         painter.end()
+
+
+def header_item(text: str) -> QListWidgetItem:
+    """Nicht waehlbare, fette Kopfzeile einer Liste („— Monster (22) —“).
+    Eigene Farbe, weil Qt nicht waehlbare Zeilen sonst in der blassen
+    Deaktiviert-Farbe malt (Kontrast unter WCAG AA)."""
+    item = QListWidgetItem(text)
+    item.setFlags(Qt.ItemFlag.NoItemFlags)
+    font = item.font()
+    font.setBold(True)
+    item.setFont(font)
+    item.setForeground(LIST_HEADER_FG)
+    return item
+
+
+def note_item(text: str) -> QListWidgetItem:
+    """Nicht waehlbare Hinweiszeile einer Liste (gedaempft, aber lesbar)."""
+    item = QListWidgetItem(text)
+    item.setFlags(Qt.ItemFlag.NoItemFlags)
+    item.setForeground(LIST_NOTE_FG)
+    return item
+
+
+def primary(button: QPushButton) -> QPushButton:
+    """Goldene Hauptaktion eines Bereichs (hoechstens eine je Bereich; der
+    Rest bleibt dezent)."""
+    button.setObjectName("primary")
+    return button
 
 
 def help_button(topic: str) -> QToolButton:

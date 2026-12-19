@@ -32,7 +32,7 @@ from .carddetail import CardDetailDialog, CardSearchDialog, PrintPicker
 from .exporting import (
     resolve_export_path, write_csv_file, write_text_file, write_text_pdf
 )
-from .images import HoverCardPreview, pos_over_item_text
+from .images import HoverCardPreview, attach_table_preview, pos_over_item_text
 from .labels import (
     ATTR_DE, COLLECTION_CARD_ID, COLLECTION_CLASS_DE, COLLECTION_CLASS_ORDER, pct,
 )
@@ -520,6 +520,7 @@ class SetMissingDialog(QDialog):
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
         self.table = QTableWidget(0, len(self.COLUMNS))
+        self._hover = attach_table_preview(self.table, 1)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -716,6 +717,7 @@ class WishlistDialog(QDialog):
         top.addWidget(self.deck_cb)
         lay.addLayout(top)
         self.table = QTableWidget(0, len(self.COLUMNS))
+        self._hover = attach_table_preview(self.table, 0)
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -953,6 +955,7 @@ class SurplusDialog(QDialog):
         top.addWidget(self.keep)
         lay.addLayout(top)
         self.table = QTableWidget(0, len(self.COLUMNS))
+        self._hover = attach_table_preview(self.table, 0)
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

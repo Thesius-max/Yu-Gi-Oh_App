@@ -18,18 +18,20 @@ import os
 from PySide6.QtCore import QMimeData, QTimer, Qt
 from PySide6.QtGui import QAction, QDrag, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame,
+    QAbstractItemView, QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame,
     QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QSplitter, QTabWidget, QVBoxLayout, QWidget
+    QSplitter, QStackedWidget, QTabWidget, QVBoxLayout, QWidget
 )
 
 import yugioh_db as ydb
 
 from . import navigation
 from .carddetail import CardDetailDialog, CardSearchDialog
+from .theme import KPI_WARN_HTML, SPACE_XS
 from .widgets import (
-    EmptyHintList, action_button, menu_button, section_label, with_help,
+    EmptyHintList, action_button, header_item, menu_button, note_item,
+    primary, section_label, with_help,
 )
 from .deck_dialogs import (
     ComboFromDeckDialog, DeckCorpusDiffDialog, DeckStatsDialog,
@@ -289,10 +291,8 @@ class ZonePanel(QGroupBox):
         self.list.addItem(item)
 
     def _add_group_header(self, label: str, count: int) -> None:
-        item = QListWidgetItem(f"— {label} ({count}) —")
-        item.setFlags(Qt.ItemFlag.NoItemFlags)  # nicht auswählbar (kein card_id)
-        font = item.font(); font.setBold(True); item.setFont(font)
-        self.list.addItem(item)
+        # nicht auswählbar (kein card_id)
+        self.list.addItem(header_item(f"— {label} ({count}) —"))
 
 
 
@@ -301,6 +301,7 @@ class DeckView(QWidget):
         super().__init__()
         self.repo = repo
         self.deck_id: int | None = None
+        self._consistency_stats: dict | None = None   # fuer den Kennzahlen-Kopf
         # Wird von MainWindow gesetzt: oeffnet eine Kombo im Kombos-Tab.
         self.open_combo_callback = None
         # Wird von MainWindow gesetzt: callback(card_id) -- Karte im
@@ -328,6 +329,8 @@ class DeckView(QWidget):
              "Deck aus .ydk, Text, Markdown oder PDF anlegen"),
             ("Exportieren…", self._export_deck,
              "Als .ydk, Text, PDF, Markdown oder CSV speichern"),
+            ("Kombo-Linien exportieren…", self._export_combos,
+             "Die Kombo-Linien des Decks als .txt oder .pdf weitergeben"),
             None,
             ("Deck löschen…", self._delete_deck, ""),
         ))
@@ -386,7 +389,7 @@ class DeckView(QWidget):
                            "Deck ergibt sich aus der Kartenart. Mit Strg+Klick "
                            "ins Side Deck.")
         add_btn.clicked.connect(self._add_clicked)
-        self.add_btn = add_btn
+        self.add_btn = primary(add_btn)
         side_btn = QPushButton("+ Side…")
         side_btn.setToolTip("Karte suchen und ins Side Deck legen")
         side_btn.clicked.connect(lambda: self.add_card_dialog("side"))
@@ -395,9 +398,9 @@ class DeckView(QWidget):
         sep = QFrame()
         sep.setObjectName("BarSeparator")
         sep.setFixedWidth(1)
-        bar.addSpacing(4)
+        bar.addSpacing(SPACE_XS)
         bar.addWidget(sep)
-        bar.addSpacing(4)
+        bar.addSpacing(SPACE_XS)
         # Eine Aktionsquelle fuer Knopfleiste UND Rechtsklick-Menue der
         # Zonen: die Knoepfe spiegeln diese QActions (action_button).
         self.card_actions: dict[str, QAction] = {}
@@ -423,8 +426,17 @@ class DeckView(QWidget):
 
         combo_box = QGroupBox("Kombo-Hilfe")
         cv = QVBoxLayout(combo_box)
+        # Kennzahlen-Kopf: immer sichtbar, egal welcher Reiter offen ist.
+        self.kpi = QLabel("")
+        self.kpi.setObjectName("KpiBar")
+        self.kpi.setWordWrap(True)
+        self.kpi.setTextFormat(Qt.TextFormat.RichText)
+        cv.addLayout(with_help(self.kpi, _HELP_CONSISTENCY))
+        # Drei Reiter statt sechs: „Spielen“ und „Verbessern“ mit
+        # Unterseiten-Umschalter, dazu Notizen (show_helper waehlt per Name).
         self.helper_tabs = QTabWidget()
         cv.addWidget(self.helper_tabs)
+        self._helper_pages: dict[str, tuple[int, QPushButton | None, QStackedWidget | None, QWidget]] = {}
 
         kombos_tab = QWidget()
         kv = QVBoxLayout(kombos_tab)
@@ -447,7 +459,6 @@ class DeckView(QWidget):
         self.new_combo_btn = QPushButton("Neue Kombo aus diesem Deck…")
         self.new_combo_btn.clicked.connect(self._new_combo_from_deck)
         kv.addWidget(self.new_combo_btn)
-        self.helper_tabs.addTab(kombos_tab, "Kombos")
 
         plan_tab = QWidget()
         pv = QVBoxLayout(plan_tab)
@@ -463,7 +474,6 @@ class DeckView(QWidget):
         self.boss_lines = QListWidget()
         self.boss_lines.itemDoubleClicked.connect(self._open_line)
         pv.addWidget(self.boss_lines, stretch=1)
-        self.helper_tabs.addTab(plan_tab, "Fahrplan")
 
         sug_tab = QWidget()
         sv = QVBoxLayout(sug_tab)
@@ -480,7 +490,6 @@ class DeckView(QWidget):
                             "(Extra-Deck-Monster landen im Extra Deck)")
         take_btn.clicked.connect(self._take_suggestion)
         sv.addWidget(take_btn)
-        self.helper_tabs.addTab(sug_tab, "Vorschläge")
 
         sim_tab = QWidget()
         siv = QVBoxLayout(sim_tab)
@@ -526,7 +535,6 @@ class DeckView(QWidget):
         self.sim_verdict = QLabel("")
         self.sim_verdict.setWordWrap(True)
         siv.addWidget(self.sim_verdict)
-        self.helper_tabs.addTab(sim_tab, "Starthand")
 
         lever_tab = QWidget()
         lv = QVBoxLayout(lever_tab)
@@ -539,7 +547,6 @@ class DeckView(QWidget):
         self.lever_detail = QLabel("")
         self.lever_detail.setWordWrap(True)
         lv.addWidget(self.lever_detail)
-        self.helper_tabs.addTab(lever_tab, "Hebel")
 
         notes_tab = QWidget()
         nv = QVBoxLayout(notes_tab)
@@ -576,17 +583,17 @@ class DeckView(QWidget):
             plan_row.addWidget(b)
         plan_row.addStretch()
         nv.addLayout(plan_row)
-        self.helper_tabs.addTab(notes_tab, "Notizen")
-
-        # Kombo-Linien als Datei weitergeben (z.B. an erfahrene Spieler).
-        export_combos_btn = QPushButton("Kombo-Linien exportieren…")
-        export_combos_btn.clicked.connect(self._export_combos)
-        cv.addWidget(export_combos_btn)
+        self._add_helper_group("Spielen", (("Kombos", kombos_tab),
+                                           ("Fahrplan", plan_tab),
+                                           ("Starthand", sim_tab)))
+        self._add_helper_group("Verbessern", (("Hebel", lever_tab),
+                                              ("Vorschläge", sug_tab)))
+        self._add_helper_group("Notizen", (("Notizen", notes_tab),))
 
         main_split = QSplitter(Qt.Orientation.Horizontal)
         main_split.addWidget(zones_widget)
         main_split.addWidget(combo_box)
-        main_split.setSizes([680, 400])           # sechs Reiter passen nebeneinander
+        main_split.setSizes([680, 400])
         layout.addWidget(main_split, stretch=1)
 
         self.status = QLabel("")
@@ -877,6 +884,7 @@ class DeckView(QWidget):
                 "Kein Deck ausgewählt. Lege über 'Neues Deck' eines an."
             )
             self._refresh_consistency()
+            self._refresh_kpis()
             self._refresh_plan()
             self._refresh_combos()
             self._refresh_suggestions()
@@ -914,6 +922,7 @@ class DeckView(QWidget):
         parts = [("\u2713 " if ok else "\u2717 ") + txt for ok, txt in checks]
         self.status.setText("     ".join(parts))
         self._refresh_consistency()
+        self._refresh_kpis(shortages)
         self._refresh_plan()
         self._refresh_combos()
         self._refresh_suggestions()
@@ -1046,13 +1055,110 @@ class DeckView(QWidget):
 
     # -- Kombo-Hilfe --------------------------------------------------------
 
+    # -- Reiter-Gruppen der Kombo-Hilfe ---------------------------------------
+
+    def _add_helper_group(self, title: str, pages) -> None:
+        """Reiter 'title' mit Unterseiten; ab zwei Seiten ein Umschalter
+        (Segment-Knoepfe) ueber einem QStackedWidget."""
+        tab_index = self.helper_tabs.count()
+        if len(pages) == 1:
+            name, page = pages[0]
+            self.helper_tabs.addTab(page, title)
+            self._helper_pages[name] = (tab_index, None, None, page)
+            return
+        host = QWidget()
+        v = QVBoxLayout(host)
+        v.setContentsMargins(0, SPACE_XS, 0, 0)
+        row = QHBoxLayout()
+        row.setSpacing(0)
+        stack = QStackedWidget()
+        group = QButtonGroup(host)
+        for i, (name, page) in enumerate(pages):
+            btn = QPushButton(name)
+            btn.setObjectName("Segment")
+            btn.setCheckable(True)
+            btn.setChecked(i == 0)
+            group.addButton(btn, i)
+            row.addWidget(btn)
+            stack.addWidget(page)
+            self._helper_pages[name] = (tab_index, btn, stack, page)
+        group.idClicked.connect(stack.setCurrentIndex)
+        row.addStretch()
+        v.addLayout(row)
+        v.addWidget(stack, stretch=1)
+        self.helper_tabs.addTab(host, title)
+
+    def helper_page_names(self) -> list[str]:
+        return list(self._helper_pages)
+
+    def show_helper(self, name: str) -> None:
+        """Unterseite 'name' („Kombos“, „Hebel“ …) samt Reiter zeigen."""
+        tab_index, btn, stack, page = self._helper_pages[name]
+        self.helper_tabs.setCurrentIndex(tab_index)
+        if stack is not None:
+            btn.setChecked(True)
+            stack.setCurrentWidget(page)
+
+    def current_helper(self) -> str:
+        """Name der gerade sichtbaren Unterseite."""
+        tab = self.helper_tabs.currentIndex()
+        for name, (tab_index, _btn, stack, page) in self._helper_pages.items():
+            if tab_index == tab and (stack is None or stack.currentWidget() is page):
+                return name
+        return ""
+
+    # -- Kennzahlen-Kopf ----------------------------------------------------
+
+    def _refresh_kpis(self, shortages: dict[int, int] | None = None) -> None:
+        """Kopf der Kombo-Hilfe: Kartenzahl, ≥1 Starter (5/6 Karten),
+        Banliste, fehlender Bestand -- Warnungen hervorgehoben."""
+        if self.deck_id is None or not self.repo.exists():
+            self.kpi.setText("Kein Deck gewählt.")
+            self.kpi.setToolTip("")
+            return
+
+        def warn(text: str) -> str:
+            return f'<span style="color:{KPI_WARN_HTML}">⚠ {text}</span>'
+
+        db = self.repo.db_path
+        parts, tips = [], []
+        main = ydb.deck_counts(db, self.deck_id)["main"]
+        size = f"<b>{main}</b> Karten"
+        parts.append(size if 40 <= main <= 60 else warn(f"{main} Karten"))
+        tips.append("Main Deck: 40–60 Karten.")
+        stats = self._consistency_stats
+        if stats and stats["roles"].get("starter"):
+            p5 = stats["hands"][5]["starter"]
+            p6 = stats["hands"][6]["starter"]
+            parts.append(f"Starter <b>{pct(p5)}</b> / <b>{pct(p6)}</b>")
+            for hand, p in ((5, p5), (6, p6)):
+                tips.append(f"{often(p, f'Starthänden mit {hand} Karten')} "
+                            "hast du mindestens einen Starter.")
+        else:
+            parts.append("Starter –")
+            tips.append("Noch keine Starter: Rollen der Kombo-Bausteine im "
+                        "Kombos-Tab vergeben.")
+        if ydb.banlist_date(db) is not None:
+            issues = ydb.deck_banlist_issues(db, self.deck_id)
+            parts.append(warn(f"Banliste {len(issues)}") if issues
+                         else "Banliste ✓")
+            tips.append("TCG-Banliste: beratend, nichts wird blockiert.")
+        missing = sum((shortages or {}).values())
+        parts.append(warn(f"fehlt {missing}") if missing else "Bestand ✓")
+        tips.append("Bestand: Kopien, die deine Sammlung für dieses Deck "
+                    "nicht deckt (andere Decks binden mit).")
+        self.kpi.setText("  ·  ".join(parts))
+        self.kpi.setToolTip("\n".join(tips))
+
     def _refresh_consistency(self) -> None:
         """Zieh-Wahrscheinlichkeiten der Starthand (aus den Kombo-Rollen)."""
         self.consistency.setToolTip("")
+        self._consistency_stats = None
         if self.deck_id is None or not self.repo.exists():
             self.consistency.setText("")
             return
         stats = ydb.deck_consistency(self.repo.db_path, self.deck_id)
+        self._consistency_stats = stats
         if stats["deck_size"] == 0:
             self.consistency.setText("")
             return
@@ -1086,16 +1192,11 @@ class DeckView(QWidget):
 
     @staticmethod
     def _add_plan_header(lst: QListWidget, text: str) -> None:
-        item = QListWidgetItem(f"— {text} —")
-        item.setFlags(Qt.ItemFlag.NoItemFlags)
-        font = item.font(); font.setBold(True); item.setFont(font)
-        lst.addItem(item)
+        lst.addItem(header_item(f"— {text} —"))
 
     @staticmethod
     def _add_plan_note(lst: QListWidget, text: str) -> None:
-        item = QListWidgetItem(text)
-        item.setFlags(Qt.ItemFlag.NoItemFlags)
-        lst.addItem(item)
+        lst.addItem(note_item(text))
 
     def _refresh_plan(self) -> None:
         """Fahrplan: Rollen-Bestand des Decks und Linien je Bossmonster."""
@@ -1266,7 +1367,7 @@ class DeckView(QWidget):
         combo_id = item.data(Qt.ItemDataRole.UserRole)
         if combo_id is None:
             return
-        self.helper_tabs.setCurrentIndex(0)
+        self.show_helper("Kombos")
         self._select_combo(combo_id)
 
     def _refresh_suggestions(self) -> None:
@@ -1510,9 +1611,7 @@ class DeckView(QWidget):
             for s in steps:
                 self.combo_steps.addItem(f"{s['step_no']}.  {s['text']}")
         else:
-            item = QListWidgetItem("(keine Schritte erfasst)")
-            item.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.combo_steps.addItem(item)
+            self.combo_steps.addItem(note_item("(keine Schritte erfasst)"))
 
     def _select_combo(self, combo_id: int) -> bool:
         for i in range(self.combo_list.count()):
@@ -1663,8 +1762,6 @@ class DeckView(QWidget):
             ("Karte hinzufügen…", lambda: self.add_card_dialog(None),
              "Karte suchen und ins Main/Extra Deck legen"),
             ("Karte ins Side Deck…", lambda: self.add_card_dialog("side"), ""),
-            ("Kombo-Linien exportieren…", self._export_combos,
-             "Linien des Decks als .txt oder .pdf"),
         ]
 
     def _add_clicked(self) -> None:

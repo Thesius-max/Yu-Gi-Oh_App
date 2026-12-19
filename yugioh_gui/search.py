@@ -24,6 +24,7 @@ import yugioh_db as ydb
 from .carddetail import DetailPanel
 from .labels import ATTR_DE, RACE_DE, SPELL_KIND_DE, TRAP_KIND_DE
 from .repository import CardRepository
+from .theme import SPACE_XS
 
 
 KINDS = (("all", "Alle"), ("monster", "Monster"), ("spell", "Zauber"),
@@ -144,7 +145,7 @@ class SearchView(QSplitter):
         host = QWidget()
         grid = QGridLayout(host)
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(4)
+        grid.setSpacing(SPACE_XS)
         chips = []
         for i, (key, label) in enumerate(items):
             chip = self._chip(label, key)
@@ -213,7 +214,7 @@ class SearchView(QSplitter):
         host, self.trait_chips = self._chip_grid(TRAITS, 3)
         mv.addWidget(host)
         form = QFormLayout()
-        form.setContentsMargins(0, 4, 0, 0)
+        form.setContentsMargins(0, SPACE_XS, 0, 0)
         self.race_cb = QComboBox()
         self.race_cb.addItem("(alle)", None)
         self.race_cb.currentIndexChanged.connect(self._changed)

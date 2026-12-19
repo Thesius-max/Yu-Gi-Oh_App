@@ -21,7 +21,9 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 import yugioh_db as ydb
 
 from .tasks import ImageLoader, ImageSignals
-from .theme import _BORDER, _CARD_EDGE, _CARD_FACE, _GOLD, _PANEL, _TEXT_SOFT
+from .theme import (
+    SPACE_S, _BORDER, _CARD_EDGE, _CARD_FACE, _GOLD, _PANEL, _TEXT_SOFT,
+)
 
 # Standard-Bildquelle. Bilder werden lokal zwischengespeichert (kein Hotlinking).
 # Bei Bedarf gegen die in der API gelieferte card_images-URL austauschbar.
@@ -123,6 +125,27 @@ def pos_over_item_text(view, item, pos) -> bool:
     text_w = view.fontMetrics().horizontalAdvance(item.text())
     right = min(rect.left() + pad + text_w, rect.right())
     return rect.left() <= pos.x() <= right
+
+
+def table_card_resolver(table, column: int = 0, role=Qt.ItemDataRole.UserRole):
+    """Resolver fuer HoverCardPreview an einer QTableWidget: card_id aus
+    'role' der Zelle in 'column', nur wenn der Cursor auf deren Text steht
+    (sonst None: andere Spalten, Leerraum)."""
+    def resolve(pos):
+        row = table.rowAt(pos.y())
+        if row < 0 or table.columnAt(pos.x()) != column:
+            return None
+        item = table.item(row, column)
+        if item is None or not pos_over_item_text(table, item, pos):
+            return None
+        return item.data(role)
+    return resolve
+
+
+def attach_table_preview(table, column: int = 0) -> "HoverCardPreview":
+    """Hover-Kartenbild fuer eine Tabelle mit card_id (UserRole) in 'column'
+    -- dieselbe Vorschau wie in Sammlung und Deck-Zonen."""
+    return HoverCardPreview(table, table_card_resolver(table, column))
 
 
 class HoverCardPreview(QObject):
@@ -304,7 +327,7 @@ class CardStrip(QWidget):
         super().__init__(parent)
         self._row = QHBoxLayout(self)
         self._row.setContentsMargins(0, 0, 0, 0)
-        self._row.setSpacing(6)
+        self._row.setSpacing(SPACE_S)
         self._row.addStretch()
         self.setFixedHeight(self.THUMB_H)
         self._labels: dict[int, _StripCard] = {}

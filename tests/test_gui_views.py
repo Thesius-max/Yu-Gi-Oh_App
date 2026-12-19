@@ -425,7 +425,7 @@ class DeckViewTests(_ViewTestCase):
                  for btn in (view.deck_menu_btn, view.tools_menu_btn)}
         self.assertEqual(menus, {
             "Deck ▾": ["Umbenennen…", "Kopieren…", "Importieren…", "Exportieren…",
-                       "Deck löschen…"],
+                       "Kombo-Linien exportieren…", "Deck löschen…"],
             "Werkzeuge ▾": ["Korpus…", "Vergleich…", "Einkaufsliste…",
                             "Fehlende Karten auf die Wunschliste",
                             "Deck-Statistik…", "Small-World-Brücken…",
@@ -741,12 +741,55 @@ class DeckViewTests(_ViewTestCase):
         self.assertIn("in 'Hauptlinie' zusammen mit", sug[missing].toolTip())
         self.assertEqual(view.lever_list.count(), len(ydb.deck_main_cards(self.db, deck)))
 
+    def test_helper_groups_and_kpi_header(self):
+        deck = self.own_deck()
+        self._seed_lines(deck)
+        view = self._view(deck)
+        # Drei Reiter, Unterseiten per Name.
+        self.assertEqual([view.helper_tabs.tabText(i)
+                          for i in range(view.helper_tabs.count())],
+                         ["Spielen", "Verbessern", "Notizen"])
+        self.assertEqual(view.helper_page_names(),
+                         ["Kombos", "Fahrplan", "Starthand", "Hebel",
+                          "Vorschläge", "Notizen"])
+        for name in view.helper_page_names():
+            view.show_helper(name)
+            self.assertEqual(view.current_helper(), name)
+        # Segment-Klick wechselt die Unterseite.
+        view.show_helper("Kombos")
+        seg = next(b for b in view.findChildren(QPushButton)
+                   if b.objectName() == "Segment" and b.text() == "Starthand")
+        seg.click()
+        self.assertEqual(view.current_helper(), "Starthand")
+        # Kennzahlen-Kopf: Kartenzahl, Starter 5/6, Bestand.
+        from yugioh_gui.labels import pct
+        stats = ydb.deck_consistency(self.db, deck)
+        main = ydb.deck_counts(self.db, deck)["main"]
+        text = view.kpi.text()
+        self.assertIn(f"<b>{main}</b> Karten", text)
+        self.assertIn(pct(stats["hands"][5]["starter"]), text)
+        self.assertIn(pct(stats["hands"][6]["starter"]), text)
+        self.assertIn("Starthänden mit 6 Karten", view.kpi.toolTip())
+        missing = sum(a["missing"] for a in ydb.deck_availability(self.db, deck))
+        self.assertIn(f"fehlt {missing}" if missing else "Bestand ✓", text)
+        # Banliste: geladen + verbotene Karte im Deck -> Warnung.
+        card = ydb.deck_main_cards(self.db, deck)[0]["card_id"]
+        self.set_banlist({card: "Forbidden"})
+        view.refresh()
+        self.assertIn("⚠ Banliste 1", view.kpi.text())
+        # Ohne Deck.
+        view.deck_id = None
+        view.refresh()
+        self.assertEqual(view.kpi.text(), "Kein Deck gewählt.")
+
     def test_combo_tab_pieces_steps_and_line_jump(self):
         deck = self.own_deck()
         main, *_ = self._seed_lines(deck)
         view = self._view(deck)
-        view.helper_tabs.setCurrentIndex(1)
+        view.show_helper("Fahrplan")
+        self.assertEqual(view.current_helper(), "Fahrplan")
         view._open_line(view.boss_lines.item(1))
+        self.assertEqual(view.current_helper(), "Kombos")
         self.assertEqual(view.helper_tabs.currentIndex(), 0)
         self.assertEqual(view.combo_list.currentItem().data(UR), main)
         self.assertEqual(self.texts(view.combo_steps), ["1.  NS A", "2.  SS B"])

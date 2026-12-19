@@ -21,7 +21,8 @@ import yugioh_db as ydb
 
 from .carddetail import CardSearchDialog
 from .images import CardStrip
-from .widgets import EmptyHintList, StepList, section_label
+from .theme import SPACE_XS
+from .widgets import EmptyHintList, StepList, primary, section_label
 from .labels import PIECE_ROLE_DATA, ROLE_DE
 from .notation import NOTATION_MD, step_card_order
 from .repository import CardRepository
@@ -169,7 +170,7 @@ class ComboView(QWidget):
         self.combo_list.currentItemChanged.connect(self._on_select)
         lv.addWidget(self.combo_list, stretch=1)
         btn_row = QHBoxLayout()
-        new_btn = QPushButton("Neue Kombo")
+        new_btn = primary(QPushButton("Neue Kombo"))
         new_btn.clicked.connect(self._new_combo)
         var_btn = QPushButton("Neue Variante…")
         var_btn.clicked.connect(self._new_variant)
@@ -804,7 +805,7 @@ class ComboView(QWidget):
         fuegt das Token an der Cursor-Position im Schritte-Editor ein -- die
         Leiste ist die Legende, der 'Notation...'-Dialog die Langform."""
         bar = QHBoxLayout()
-        bar.setSpacing(4)
+        bar.setSpacing(SPACE_XS)
         lbl = QLabel("Notation:")
         lbl.setObjectName("HintLabel")
         bar.addWidget(lbl)

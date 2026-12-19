@@ -32,9 +32,9 @@ _TEXT        = "#efe9f5"   # Haupttext
 _TEXT_SOFT   = "#cfc6e0"   # leicht gedaempft (Chips, Beschriftungen)
 _HEADER_TEXT = "#cbb6e0"   # Tabellenkoepfe, Abschnittskoepfe
 _TEXT_DIM    = "#9b90b5"   # gedaempfter Text, Hinweise
-_PLACEHOLDER = "#8a7fa6"   # Platzhalter in Eingabefeldern
+_PLACEHOLDER = "#8e83aa"   # Platzhalter in Eingabefeldern
 _DISABLED    = "#6b6280"   # deaktiviert
-_FAINT       = "#5b5273"   # sehr blass (leere Spielfeld-Zonen)
+_FAINT       = "#6d6487"   # sehr blass (leere Spielfeld-Zonen)
 _GOLD        = "#d4af37"   # Akzent
 _GOLD_HI     = "#e6c34d"   # Akzent hell (Hover)
 _GOLD_TEXT   = "#f5e8b8"   # goldener Text auf dunklem Grund (Hover)
@@ -45,6 +45,15 @@ _ORANGE      = "#e08a3c"   # unuebersetzte Karten
 _OPP_ZONE    = "#231626"   # Spielfeld-Zonen des Gegners
 _CARD_FACE   = "#2c2340"   # Platzhalter-Karte (Bild laedt noch)
 _CARD_EDGE   = "#6f6786"   # Rand der Platzhalter-Karte
+
+# Abstandsraster (px) fuer Layouts: Views nehmen diese Namen statt Zahlen
+# (test_architecture prueft setSpacing/addSpacing/setContentsMargins).
+# SPACE_HAIR nur fuer sehr dichte Innenabstaende (Spielfeld-Zonen).
+SPACE_HAIR = 2
+SPACE_XS = 4
+SPACE_S = 8
+SPACE_M = 12
+SPACE_L = 16
 
 # Schriftgroessen bei Skalierung 1.0 (Wert, Einheit). pt darf eine
 # Nachkommastelle haben, px wird auf ganze Pixel gerundet.
@@ -233,6 +242,11 @@ QToolTip {
 
 /* Benannte Widgets statt Inline-Styles in den Views */
 #HintLabel { color: $TEXT_DIM; }
+/* Kennzahlen-Kopf der Kombo-Hilfe */
+#KpiBar {
+    background: $BASE; border: 1px solid $BORDER; border-radius: 4px;
+    padding: 4px 8px; color: $TEXT_SOFT;
+}
 #LintLabel { color: $WARN; }
 #CardImage { border: 1px solid $BORDER; color: $TEXT_DIM; }
 #CardTitle { font-size: ${FS_TITLE}; font-weight: bold; }
@@ -289,12 +303,55 @@ def set_font_scale(app: QApplication, scale: float) -> None:
     app.setStyleSheet(_build_qss(scale))
 
 
+# Lesbarkeit: Mindestkontrast (WCAG 2.1) je Text-Token auf den Flaechen, auf
+# denen es vorkommt. 4.5 = AA fuer normalen Text; 3.0 fuer bewusst blasse
+# Platzhalter ohne eigene Information (leere Spielfeld-Zonen). Deaktivierter
+# Text ist nach WCAG ausgenommen. test_gui_units prueft jedes Paar.
+CONTRAST_RULES = (
+    # (Text-Token, Flaechen, Mindestkontrast)
+    ("TEXT", ("BG", "PANEL", "BASE", "HOVER"), 4.5),
+    ("TEXT_SOFT", ("BG", "PANEL", "BASE", "HOVER"), 4.5),
+    ("HEADER_TEXT", ("BG", "PANEL", "BASE", "HOVER"), 4.5),
+    ("TEXT_DIM", ("BG", "PANEL", "BASE", "HOVER"), 4.5),
+    ("PLACEHOLDER", ("BASE", "PANEL"), 4.5),
+    ("GOLD", ("BG", "PANEL", "BASE", "HOVER"), 4.5),
+    ("GOLD_TEXT", ("HOVER",), 4.5),
+    ("WARN", ("BG", "PANEL", "BASE"), 4.5),
+    ("ORANGE", ("BG", "PANEL", "BASE"), 4.5),
+    ("BG", ("GOLD", "GOLD_HI"), 4.5),          # Text auf Gold (Auswahl, Hauptknopf)
+    ("FAINT", ("BASE", "OPP_ZONE"), 3.0),
+)
+
+
+def token(name: str) -> str:
+    """Farbwert eines Tokens ('TEXT_DIM' -> '#rrggbb')."""
+    return globals()["_" + name]
+
+
+def contrast_ratio(fg: str, bg: str) -> float:
+    """Kontrastverhaeltnis zweier #rrggbb-Farben nach WCAG 2.1 (1 … 21)."""
+    def lum(color: str) -> float:
+        c = color.lstrip("#")
+        chans = [int(c[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        lin = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+               for v in chans]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    hi, lo = sorted((lum(fg), lum(bg)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
 # Abgeleitete Farb-Objekte fuer Views (eine Quelle der Wahrheit: die Tokens
 # oben). Kopfzeilen der Sammlungstabelle in Panel/Gold; Karten ohne deutsche
 # Uebersetzung warm-orange hervorheben -- abgesetzt vom Gold.
 GROUP_HEADER_BG = QColor(_PANEL)
 GROUP_HEADER_FG = QColor(_GOLD)
 UNTRANSLATED_FG = QColor(_ORANGE)
+# Kopf- und Hinweiszeilen in Listen (nicht waehlbar): eigene Farbe statt der
+# zu blassen „deaktiviert“-Farbe, die Qt sonst nimmt.
+LIST_HEADER_FG = QColor(_HEADER_TEXT)
+LIST_NOTE_FG = QColor(_TEXT_DIM)
+# Kennzahlen-Kopf der Kombo-Hilfe (Rich Text): Warnungen hervorheben.
+KPI_WARN_HTML = _WARN
 
 # Wortlaut-Lesehilfe: Farben je Textteil (Bedingung / Kosten+Ziel /
 # Aufloesung / Einschraenkung), als HTML-Farben fuer das QTextBrowser-Markup.

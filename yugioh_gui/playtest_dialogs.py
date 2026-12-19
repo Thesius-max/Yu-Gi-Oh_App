@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 import yugioh_db as ydb
 
 from .labels import often, pct
-from .widgets import section_label, with_help
+from .widgets import primary, section_label, with_help
 
 
 class _PileDialog(QDialog):
@@ -198,7 +198,7 @@ class _MaterialDialog(QDialog):
         row = QHBoxLayout()
         row.addStretch()
         ok = QPushButton(ok_text)
-        ok.setObjectName("primary")
+        primary(ok)
         ok.clicked.connect(self.accept)
         row.addWidget(ok)
         cancel = QPushButton("Abbrechen")
